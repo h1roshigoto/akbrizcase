@@ -20,7 +20,7 @@ from app.modules.kb.files import FilePipeline, FileRejected
 from app.modules.kb.files import scanner as scanner_module
 from app.modules.kb.files.formats import validate
 from app.modules.kb.files.process import Limits, run_bounded
-from app.modules.kb.files.sandbox import run_parser, run_tool, sealed_snapshot
+from app.modules.kb.files.sandbox import WORKER, run_parser, run_tool, sealed_snapshot
 from app.modules.kb.files.scanner import ClamAV
 from app.modules.kb.files.storage import MAX_BYTES
 
@@ -52,6 +52,37 @@ def pdf() -> bytes:
     writer.add_blank_page(72, 72)
     writer.write(buffer)
     return buffer.getvalue()
+
+
+def test_scanner_bootstrap_does_not_import_pdf_dependencies() -> None:
+    code, output = run_bounded(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import builtins, runpy, sys
+original_import = builtins.__import__
+def guarded_import(name, *args, **kwargs):
+    if name.partition(".")[0] == "pypdf":
+        raise AssertionError("Scanner bootstrap imported PDF dependencies")
+    return original_import(name, *args, **kwargs)
+builtins.__import__ = guarded_import
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+""",
+            WORKER,
+            "exec",
+            "-1",
+            str(scanner_module.SCAN_LIMITS.cpu),
+            str(scanner_module.SCAN_LIMITS.memory),
+            "/usr/bin/clamscan",
+            "--version",
+        ],
+        limits=scanner_module.SCAN_LIMITS,
+    )
+    assert code == 0
+    assert output.startswith(b"ClamAV ")
 
 
 @pytest.mark.parametrize(
@@ -205,7 +236,8 @@ def assert_terminated(children: list[int]) -> None:
         for child in list(pending):
             try:
                 fields = Path(f"/proc/{child}/stat").read_text().split()
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # procfs can return ESRCH if the process exits after open().
                 pending.remove(child)
                 continue
             observed[child] = fields[2:6]  # state, ppid, pgrp, session
@@ -214,6 +246,36 @@ def assert_terminated(children: list[int]) -> None:
         if pending:
             assert time.monotonic() < deadline, f"Live descendants: {observed}"
             time.sleep(0.001)
+
+
+def test_assert_terminated_accepts_pid_reaped_during_procfs_read(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    checked: set[Path] = set()
+    reaped = Path("/proc/101/stat")
+    zombie = Path("/proc/102/stat")
+
+    def read_stat(path: Path) -> str:
+        checked.add(path)
+        if path == reaped:
+            raise ProcessLookupError
+        assert path == zombie
+        return "102 (worker) Z 1 100 100"
+
+    monkeypatch.setattr(Path, "read_text", read_stat)
+    assert_terminated([101, 102])
+    assert checked == {reaped, zombie}
+
+
+def test_assert_terminated_propagates_unexpected_procfs_error(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def read_stat(path: Path) -> str:
+        raise PermissionError(path)
+
+    monkeypatch.setattr(Path, "read_text", read_stat)
+    with pytest.raises(PermissionError):
+        assert_terminated([101])
 
 
 def test_process_tree_killed(tmp_path: Path) -> None:
