@@ -1,0 +1,36 @@
+name: ADR-03 Linux platform preflight
+
+on:
+  push:
+    branches: [codex/danil-adr03-platform-preflight]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up tools on the disposable runner
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          sudo -n apt-get -q update
+          sudo -n apt-get -qy install --no-install-recommends apparmor apparmor-utils cryptsetup-bin fsverity e2fsprogs libseccomp2
+      - name: Run platform checks directly in the runner VM
+        if: ${{ runner.environment == 'github-hosted' }}
+        shell: bash
+        run: |
+          bash diagnostics/adr03/preflight-linux.sh --inventory
+          results=$(mktemp)
+          trap 'rm -f -- "$results"' EXIT
+          status=0
+          sudo -n /usr/bin/env ADR03_GITHUB_HOSTED_VM=1 bash diagnostics/adr03/preflight-linux.sh --functional | tee "$results" || status=$?
+          {
+            printf '%s\n' '| Check | Result |' '| --- | --- |'
+            awk -F= '/^(direct_vm_without_containers|apparmor_enforcing|seccomp|pidfd|cgroup_v2|dm_verity|fs_verity)=(PASS|FAIL)$/ {printf "| %s | %s |\n", $1, $2}' "$results"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
