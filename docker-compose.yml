@@ -135,7 +135,7 @@ services:
     security_opt: [no-new-privileges:true]
 
   postgres:
-    image: postgres:16.13-bookworm
+    image: postgres:16.16-bookworm
     command: [postgres, -c, log_error_verbosity=terse, -c, log_min_error_statement=panic]
     environment:
       POSTGRES_DB: akbrizcase
