@@ -26,7 +26,7 @@ import { PrivacyPolicy } from '../components/PrivacyPolicy'
 import { ItemImage } from '../components/ItemImage'
 import { ServicePrices } from '../components/ServicePrices'
 import { DeliveryEstimate } from '../components/DeliveryEstimate'
-import { ReferenceRequestForm, type Institution } from '../components/ReferenceRequestForm'
+import { ReferenceRequestForm } from '../components/ReferenceRequestForm'
 import { followPortalLink } from '../components/ReferenceFooter'
 import type { QuickSupportDraft } from '../components/HomeContacts'
 
@@ -176,7 +176,6 @@ export function RequestPage({
   const [attempt, setAttempt] = useState(0)
   const [touched, setTouched] = useState(false)
   const [formChecked, setFormChecked] = useState(false)
-  const [institution, setInstitution] = useState<Institution | null>(null)
   const [showReview, setShowReview] = useState(false)
   const review = useRef<HTMLDialogElement>(null)
   const reviewVisible = showReview && active && state.kind !== 'success'
@@ -286,13 +285,7 @@ export function RequestPage({
     else unknown++
     shipping ||= item?.requires_shipping ?? false
   }
-  const comment = institution && !isSupport
-    ? [
-        values.comment,
-        institution.type && `Тип учреждения: ${institution.type}`,
-        shipping && `Адрес доставки учреждения: ${institution.address}`,
-      ].filter(Boolean).join('\n')
-    : values.comment
+  const comment = values.comment
   const errors = validateForm(
     { ...values, comment, city: shipping ? values.city : '' },
     isSupport,
@@ -600,8 +593,8 @@ export function RequestPage({
               })}
             </ul>}
             {selection.items.length > 0 && details.status === 'success' && <p>Известная часть стоимости: {formatKopecks(subtotal)} RUB</p>}
-            {institution && !shipping && <p>Адрес доставки понадобится только для позиций с доставкой.</p>}
             {!selection.items.length && <p role="alert">Добавьте позиции из каталога, чтобы оформить коммерческую заявку.</p>}
+            {!touched && errors.city && <p role="alert">{errors.city}</p>}
             {touched && Object.values(errors).map((error) => <p key={error} role="alert">{error}</p>)}
           </section>}
           <section aria-label="Политика до отправки">
@@ -741,14 +734,13 @@ export function RequestPage({
           <p className="lead">Заполните данные учреждения. После отправки мы пришлём счёт или коммерческое предложение.</p>
         </div>
         <div className="reqgrid">
-          <ReferenceRequestForm values={values} onField={setField} disabled={!editing}
-            checked={formChecked} onCheck={setFormChecked} onReview={(fields) => {
+          <ReferenceRequestForm values={values} onField={setField} disabled={!editing} shipping={shipping}
+            checked={formChecked} onCheck={setFormChecked} onReview={() => {
               if (!selection.items.length && values.comment.trim() && onEmptyRequest) {
                 const { city: _city, ...draft } = values
                 onEmptyRequest(draft)
                 return
               }
-              setInstitution(fields)
               setShowReview(true)
             }} />
           <aside className="side">

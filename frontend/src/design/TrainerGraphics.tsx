@@ -3,6 +3,8 @@ export type TrainerSide = 'L' | 'C' | 'R'
 export type Target = { height: number; x: number }
 export type Detection = { zone: number; sides: TrainerSide[] }
 export const centerTarget = { height: 1000, x: 500 }
+const horizontalPositions = [260, 500, 740]
+const horizontalLabels = ['Слева', 'По центру', 'Справа']
 
 export function detectionFor(model: TrainerModel, { height, x }: Target): Detection {
   const zone = Math.min(5, Math.floor(height * 6 / 2000))
@@ -26,19 +28,40 @@ const halfBody: Array<[number, number]> = [
 const body = 'M' + halfBody.concat(halfBody.slice(0, -1).reverse().map(([x, h]): [number, number] => [1000 - x, h]))
   .map(([x, h]) => x + ' ' + yAt(h)).join('L') + 'Z'
 
-export function TrainerArch({ target, detection, litZones, walking, sensors, metal, onTarget }: {
+export function TrainerArch({ model, target, detection, litZones, walking, sensors, metal, passing, onTarget, onPosition }: {
+  model: TrainerModel
   target: Target
   detection: Detection | null
   litZones: number
   walking: boolean
   sensors: boolean
   metal: boolean
+  passing: boolean
   onTarget: (target: Target) => void
+  onPosition: (target: Target) => void
 }) {
   const guideY = yAt(target.height)
+  const sides = detectionFor(model, target).sides
+  const horizontal = sides.length === 2 ? 1 : sides[0] === 'L' ? 0 : sides[0] === 'R' ? 2 : 1
   return <figure className="tr-arch">
-    <svg viewBox="0 0 1000 2400" role="img" aria-label="Учебный макет арки"
+    <svg viewBox="0 0 1000 2400" role="slider" tabIndex={0} aria-label="Горизонтальная зона прохода"
+      aria-valuemin={1} aria-valuemax={3} aria-valuenow={horizontal + 1} aria-valuetext={horizontalLabels[horizontal]}
+      aria-disabled={passing} aria-describedby="trainer-arch-hint"
+      onKeyDown={event => {
+        if (passing) return
+        let next = horizontal
+        switch (event.key) {
+          case 'ArrowLeft': case 'ArrowDown': next = Math.max(0, horizontal - 1); break
+          case 'ArrowRight': case 'ArrowUp': next = Math.min(2, horizontal + 1); break
+          case 'Home': next = 0; break
+          case 'End': next = 2; break
+          default: return
+        }
+        event.preventDefault()
+        onPosition({ ...target, x: horizontalPositions[next] ?? target.x })
+      }}
       onClick={event => {
+        if (passing) return
         const matrix = event.currentTarget.getScreenCTM()
         if (!matrix) return
         const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
@@ -69,7 +92,7 @@ export function TrainerArch({ target, detection, litZones, walking, sensors, met
       }))}
       {[146, 854].map(x => <circle key={x} cx={x} cy="1440" r="14" className={sensors ? 'sens on' : 'sens'} />)}
     </svg>
-    <figcaption className="tip">Нажмите в проходе, чтобы выбрать, на какой высоте пронести предмет.</figcaption>
+    <figcaption className="tip" id="trainer-arch-hint">Нажмите в проходе или выберите сторону стрелками, затем выполните проход.</figcaption>
   </figure>
 }
 

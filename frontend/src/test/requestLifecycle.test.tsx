@@ -83,7 +83,6 @@ async function edit(text: string) {
   if (active().queryByRole('heading', { name: 'Данные учреждения' })) {
     fireEvent.change(active().getByLabelText(/Название учреждения/), { target: { value: 'Synthetic institution' } })
     fireEvent.change(active().getByLabelText(/^Телефон/), { target: { value: '89000000001' } })
-    fireEvent.change(active().getByLabelText(/^Адрес доставки/), { target: { value: 'Synthetic address' } })
     fireEvent.click(active().getByRole('checkbox', { name: /Согласен на обработку/ }))
     await userEvent.click(active().getByRole('button', { name: 'Отправить заявку' }))
     await waitFor(() => expect((send() as HTMLButtonElement).disabled).toBe(false))
@@ -179,9 +178,7 @@ it.each(['support', 'commercial'] as const)(
     expect(JSON.parse(b![0])).toMatchObject({
       kind: first === 'support' ? 'commercial' : 'support',
       source: 'site',
-      comment: first === 'support'
-        ? 'Synthetic second request\nТип учреждения: Образовательное учреждение\nАдрес доставки учреждения: Synthetic address'
-        : 'Synthetic second request',
+      comment: 'Synthetic second request',
     })
     expect(b![1]['Idempotency-Key']).not.toBe(a![1]['Idempotency-Key'])
     expect(b![1]['X-Request-Token']).not.toBe(a![1]['X-Request-Token'])

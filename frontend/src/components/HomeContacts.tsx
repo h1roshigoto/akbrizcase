@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react'
 import { followPortalLink } from './ReferenceFooter'
-import { maskPhone, validateReferenceForm } from '../state/referenceForm'
+import { validateReferenceForm } from '../state/referenceForm'
 
 export type QuickSupportDraft = {
   name: string
@@ -36,7 +36,7 @@ export function HomeContacts({ onSupport, onAssistant }: {
 <a className="tel" href="mailto:1968@bk.ru">1968@bk.ru</a>
         <address>344092, Ростовская область, город Ростов-на-Дону, пр-кт Космонавтов, дом 2/3, 2 этаж, кабинеты 3, 4, 5, 6</address>
       </div>
-      <form className="form" id="quick" noValidate onSubmit={submit}><label className="f"><span className="sr">Имя</span><input className="in" name="name" placeholder="Имя" autoComplete="name" maxLength={100} data-req="" /></label><label className="f"><span className="sr">Номер телефона</span><input className="in" type="tel" name="phone" placeholder="Номер телефона" autoComplete="tel" inputMode="tel" maxLength={30} onInput={maskPhone} data-req="" /></label><label className="f"><span className="sr">Комментарий</span><textarea className="in" name="comment" placeholder="Комментарий" rows={3} maxLength={1000}></textarea></label><label className="agree"><input type="checkbox" data-req="" /><span>Согласен на обработку <a href="/privacy-policy" className="stub" target="_blank" rel="noopener noreferrer">персональных данных</a>.</span></label>
+      <form className="form" id="quick" noValidate onSubmit={submit}><label className="f"><span className="sr">Имя</span><input className="in" name="name" placeholder="Имя" autoComplete="name" maxLength={100} data-req="" /></label><label className="f"><span className="sr">Номер телефона</span><input className="in" type="tel" name="phone" placeholder="Номер телефона" autoComplete="tel" inputMode="tel" maxLength={32} data-req="" /></label><label className="f"><span className="sr">Комментарий</span><textarea className="in" name="comment" placeholder="Комментарий" rows={3} maxLength={1000}></textarea></label><label className="agree"><input type="checkbox" data-req="" /><span>Согласен на обработку <a href="/privacy-policy" className="stub" target="_blank" rel="noopener noreferrer">персональных данных</a>.</span></label>
         <div><button className="btn wide" type="submit">Отправить</button></div>
       </form>
     </div>

@@ -85,7 +85,6 @@ function prepareCommercial() {
   if (!screen.queryByRole('heading', { name: 'Данные учреждения' })) return
   fireEvent.change(screen.getByLabelText(/Название учреждения/), { target: { value: 'Synthetic facility' } })
   fireEvent.change(screen.getByLabelText(/^Телефон/), { target: { value: '89000000001' } })
-  fireEvent.change(screen.getByLabelText(/^Адрес доставки/), { target: { value: 'Synthetic address' } })
   const checkbox = screen.getByRole('checkbox', { name: /Согласен на обработку/ }) as HTMLInputElement
   if (!checkbox.checked) fireEvent.click(checkbox)
 }
@@ -106,9 +105,7 @@ async function fill() {
   if (screen.queryByRole('button', { name: 'Отправить заявку' })) enterReview()
   await waitFor(() => expect((send() as HTMLButtonElement).disabled).toBe(false))
 }
-const reviewedComment = (shipping: boolean) =>
-  '  exact\ncomment  \nТип учреждения: Образовательное учреждение' +
-    (shipping ? '\nАдрес доставки учреждения: Synthetic address' : '')
+const exactComment = '  exact\ncomment  '
 async function approve() {
   await waitFor(() => expect((accept() as HTMLInputElement).disabled).toBe(false))
   fireEvent.click(accept())
@@ -297,9 +294,9 @@ it.each([
     source: 'site',
     confirmed: true,
     consent: { version: consent.version, accepted: true },
-    contact: { name: '  Synthetic Buyer  ', email: 'buyer@example.invalid', phone: '+7 (900) 000-00-01' },
+    contact: { name: '  Synthetic Buyer  ', email: 'buyer@example.invalid', phone: '89000000001' },
     organization_name: 'Synthetic facility',
-    comment: reviewedComment(items.some((item) => item.requires_shipping)),
+    comment: exactComment,
   })
   expect(body.items).toEqual(
     items.map((item) => ({
@@ -321,6 +318,62 @@ it.each([
   expect(screen.queryByLabelText('Email')).toBeNull()
   expect(screen.queryByText('buyer@example.invalid')).toBeNull()
 })
+it.each([
+  { field: 'phone', value: '+44 1632 960123' },
+  { field: 'email', value: 'buyer@example.invalid' },
+] as const)('submits a service with only $field and preserves the exact contact', async ({ field, value }) => {
+  saved([service])
+  const api = orders()
+  render(<Harness api={api} />)
+  fireEvent.change(nameField(), { target: { value: 'Synthetic Buyer' } })
+  const phone = screen.getByLabelText(/^Телефон/)
+  fireEvent.change(field === 'phone' ? phone : emailField(), { target: { value } })
+  fireEvent.click(screen.getByRole('checkbox', { name: /Согласен на обработку/ }))
+  expect((screen.getByLabelText(/^Адрес доставки/) as HTMLInputElement).disabled).toBe(true)
+  enterReview()
+  await approve()
+  await screen.findByRole('heading', { name: `Заявка №${fixtures.receipt.number}` })
+  const body = JSON.parse(vi.mocked(api.submit).mock.calls[0]![0])
+  expect(body.contact).toEqual({ name: 'Synthetic Buyer', [field]: value })
+  expect(body).not.toHaveProperty('organization_name')
+  expect(body).not.toHaveProperty('comment')
+})
+it('adds institution details only when explicitly copied into the visible comment', async () => {
+  saved([product])
+  const api = orders()
+  render(<Harness api={api} />)
+  await fillFields()
+  const address = screen.getByLabelText(/^Адрес доставки/) as HTMLInputElement
+  await waitFor(() => expect(address.disabled).toBe(false))
+  fireEvent.change(address, { target: { value: 'Synthetic address' } })
+  const comment = screen.getByLabelText(/^Комментарий/) as HTMLTextAreaElement
+  expect(comment.value).toBe(exactComment)
+  fireEvent.click(screen.getByRole('button', { name: 'Добавить сведения об учреждении в комментарий' }))
+  const exact = `${exactComment}\nАдрес доставки учреждения: Synthetic address`
+  expect(comment.value).toBe(exact)
+  enterReview()
+  await approve()
+  expect(JSON.parse(vi.mocked(api.submit).mock.calls[0]![0]).comment).toBe(exact)
+})
+it('shows missing initial consent and validates a shipping city in the review', async () => {
+  saved([product])
+  const api = orders()
+  render(<Harness api={api} />)
+  await fillFields()
+  const consentCheck = screen.getByRole('checkbox', { name: /Согласен на обработку/ })
+  fireEvent.click(consentCheck)
+  enterReview()
+  expect(screen.getByText('Подтвердите согласие на обработку персональных данных.').getAttribute('role')).toBe('alert')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(consentCheck)
+  const city = await screen.findByRole('combobox', { name: 'Город получателя' })
+  fireEvent.change(city, { target: { value: ' ' } })
+  enterReview()
+  const dialog = screen.getByRole('dialog')
+  expect(within(dialog).getByText('Введите от 1 до 200 символов или оставьте поле пустым.')).toBeTruthy()
+  await approve()
+  expect(api.submit).not.toHaveBeenCalled()
+})
 it('requires both explicit consent and confirmation, preserving inputs on validation', async () => {
   saved()
   const api = orders()
@@ -335,8 +388,11 @@ it('requires both explicit consent and confirmation, preserving inputs on valida
   expect(api.submit).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Вернуться к форме' }))
   fireEvent.change(emailField(), { target: { value: '' } })
+  const phone = screen.getByLabelText(/^Телефон/)
+  fireEvent.change(phone, { target: { value: '' } })
   fireEvent.click(reviewAction())
-  expect(emailField().getAttribute('aria-invalid')).toBe('true')
+  expect(phone.getAttribute('aria-invalid')).toBe('true')
+  expect(screen.getByText('Укажите email или телефон.').getAttribute('role')).toBe('alert')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(api.submit).not.toHaveBeenCalled()
 })
@@ -853,7 +909,7 @@ it.each([false, true])(
     await screen.findByRole('heading', { name: /Заявка №/ })
     const submitted = JSON.parse(vi.mocked(api.submit).mock.calls[1]![0])
     expect(submitted.consent.version).toBe('next-approved')
-    expect(submitted.comment).toBe(support ? '  exact\ncomment  ' : reviewedComment(product.requires_shipping))
+    expect(submitted.comment).toBe(exactComment)
   },
 )
 

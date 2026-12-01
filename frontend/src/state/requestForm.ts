@@ -15,6 +15,11 @@ export const emptyForm: FormValues = {
   comment: '',
 }
 const length = (value: string) => [...value].length
+export function validPhone(value: string) {
+  const digits = value.replace(/[^0-9]/g, '').length
+  return length(value) <= 32 && /^\+?[0-9][0-9 ()-]*$/.test(value) && digits >= 7 && digits <= 15
+}
+
 export function validateForm(
   v: FormValues,
   support = false,
@@ -30,14 +35,7 @@ export function validateForm(
       (v.email.split('@')[0]?.length ?? 0) > 64)
   )
     errors.email = 'Проверьте email (до 254 символов).'
-  const digits = v.phone.replace(/[^0-9]/g, '').length
-  if (
-    v.phone &&
-    (length(v.phone) > 32 ||
-      !/^\+?[0-9][0-9 ()-]*$/.test(v.phone) ||
-      digits < 7 ||
-      digits > 15)
-  )
+  if (v.phone && !validPhone(v.phone))
     errors.phone =
       'Телефон: 7–15 цифр, можно +, пробелы, скобки и дефисы; до 32 символов.'
   for (const key of ['organization_name', 'city'] as const)

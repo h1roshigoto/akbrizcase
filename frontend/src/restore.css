@@ -100,6 +100,10 @@
 .restore-catalog .bar .choice label {min-width:0;max-width:100%;flex:1 1 auto;}
 .restore-catalog .bar .choice span {min-width:0;white-space:normal;overflow-wrap:anywhere;}
 
+.ftr .t nav {display:flex;align-items:center;}
+.ftr .footer-privacy {font-size:14px;}
+.tr-arch [role='slider']:focus-visible {outline:3px solid currentColor;outline-offset:3px;}
+
 @media (forced-colors: active) {
   .restore-catalog #search:focus-visible {
     outline: 3px solid Highlight;

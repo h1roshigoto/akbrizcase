@@ -67,7 +67,6 @@ export async function fillCommercial(page, { name, email, comment }) {
   await form.getByLabel(/Контактное лицо/).fill(name)
   await form.getByLabel(/^Телефон/).fill('89000000001')
   await form.getByLabel(/^E-mail/).fill(email)
-  await form.getByLabel(/Адрес доставки/).fill('Synthetic Institution Address')
   await form.getByLabel('Комментарий', { exact: true }).fill(comment)
 }
 export async function reviewCommercial(page) {

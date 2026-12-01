@@ -116,7 +116,6 @@ async function keyboard(page, support, before, comment = null) {
     const form = commercialDraft(page)
     await form.getByLabel(/Название учреждения/).fill('Synthetic Institution')
     await form.getByLabel(/^Телефон/).fill('89000000001')
-    await form.getByLabel(/Адрес доставки/).fill('Synthetic Institution Address')
   }
   await buyerField(page).focus()
   await page.keyboard.press('ControlOrMeta+A')

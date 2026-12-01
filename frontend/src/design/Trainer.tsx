@@ -228,10 +228,10 @@ export function Trainer() {
       </label>)}
     </div>
     <div className="tr-grid">
-      <TrainerArch target={passing ? progress.target : target} detection={detection}
+      <TrainerArch model={model} target={passing ? progress.target : target} detection={detection}
         litZones={phase === 'connect' ? 6 : currentStep?.zones ?? 0}
         walking={phase === 'pass' || phase === 'sensor' || phase === 'result'} sensors={phase === 'sensor'}
-        metal={passing && progress.metal}
+        metal={passing && progress.metal} passing={passing} onPosition={setTarget}
         onTarget={position => { setTarget(position); walk(true, position) }} />
       <div className="tr-side">
         <TrainerPanel model={model} rows={rows} ready={powered} detection={detection}
