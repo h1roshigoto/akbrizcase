@@ -11,11 +11,27 @@ Prioritize correctness, security, maintainability, and reproducible verification
 ## Source of truth
 
 - `ARCHITECTURE.md` defines approved architecture, security boundaries, and business contracts.
-- `IMPLEMENTATION_PLAN.md` defines MVP scope, dependencies, acceptance criteria, and outstanding decisions.
+- [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md) is the primary source for project
+  priorities, tasks, dependencies, and acceptance criteria. Task authorization
+  follows TEAM-COLLAB-001. Approved architecture, security, and data contracts
+  remain binding.
+- [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) and earlier plans are
+  retained for historical traceability. Link relevant MVP IDs and decisions
+  from the master plan.
 - Existing schemas, migrations, tests, and working code define the currently implemented behavior.
 - The latest `main` branch is the integration baseline.
 
-Read the sections relevant to the task. Follow references and inspect additional files whenever necessary for correctness. Do not skip required context to save tokens, but do not read unrelated documents or the entire repository by default.
+Read the master plan's navigation, the assigned task, its immediate
+dependencies, and relevant contracts. Read affected cards, the critical path,
+and release gates when shared contracts or release readiness are in scope.
+Follow references and inspect additional files whenever correctness requires it.
+
+Keep master-plan statuses aligned with linked Issues and TEAM-COLLAB-001.
+Record completed engineering work with evidence as REVIEW. After independent
+acceptance and confirmation of the merge SHA for changes to main, the task
+owner updates the Issue and master plan to DONE with the acceptance date,
+verified scope and revision, and public-safe evidence. Track target-environment
+acceptance and production admission separately.
 
 If documentation and implementation conflict, identify the discrepancy rather than silently inventing a resolution.
 

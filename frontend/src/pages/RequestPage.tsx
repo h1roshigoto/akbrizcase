@@ -495,13 +495,6 @@ export function RequestPage({
         {source.mode !== 'api' && (
           <p role="alert">Отправка на демонстрационных fixtures недоступна.</p>
         )}
-        {!isSupport && !validSelection && (
-          <p role="alert" className="inline-error">
-            Для заявки нужно от 1 до 50 уникальных позиций, количество каждой —
-            1–999. Вернитесь в каталог и измените выбранное. Позиции не будут
-            удалены автоматически.
-          </p>
-        )}
   </>
   const reviewForm = (
         <form id={isSupport ? "support-form" : "request-confirmation"} noValidate onSubmit={submit}>

@@ -99,6 +99,13 @@
 .restore-catalog .bar .choice {min-width:0;max-width:100%;flex-wrap:wrap;}
 .restore-catalog .bar .choice label {min-width:0;max-width:100%;flex:1 1 auto;}
 .restore-catalog .bar .choice span {min-width:0;white-space:normal;overflow-wrap:anywhere;}
+
+@media (forced-colors: active) {
+  .restore-catalog #search:focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+}
 @media (max-width:600px) {
   .restore-catalog .bar .choice label {flex-basis:min-content;}
   .restore-catalog .bar .choice span {padding-inline:7px;overflow-wrap:break-word;}

@@ -530,26 +530,43 @@ it.each([200, 201] as const)(
     expect(confirmation.getByText('new')).toBeTruthy()
   },
 )
-it('blocks >50 selections without dropping positions', async () => {
-  const rows = Array.from({ length: 51 }, (_, i) => ({
+it.each([
+  { count: 0, qty: 1, allowed: false },
+  { count: 1, qty: 1, allowed: true },
+  { count: 50, qty: 999, allowed: true },
+  { count: 51, qty: 1, allowed: false },
+])('enforces selection limits for $count positions at quantity $qty without the removed notice', async ({ count, qty, allowed }) => {
+  const rows = Array.from({ length: count }, (_, i) => ({
     item_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
-    qty: 1,
-    revision: 1,
+    qty,
+    revision: product.revision,
   }))
   sessionStorage.setItem(SELECTION_KEY, JSON.stringify(rows))
   const api = orders()
   render(
     <Harness
       api={api}
-      catalog={{ ...source, getItem: vi.fn().mockResolvedValue(product) }}
+      catalog={{ ...source, getItem: vi.fn(async (id) => ({ ...product, id })) }}
     />,
   )
-  await screen.findByText(/Для заявки нужно от 1 до 50/)
+  expect(screen.queryByText(/Для заявки нужно от 1 до 50/)).toBeNull()
   await fillFields()
   enterReview()
-  expect((send() as HTMLButtonElement).disabled).toBe(true)
-  expect(JSON.parse(sessionStorage.getItem(SELECTION_KEY)!)).toHaveLength(51)
-  expect(api.submit).not.toHaveBeenCalled()
+  await waitFor(() => expect((accept() as HTMLInputElement).disabled).toBe(false))
+  expect(screen.queryByText(/Для заявки нужно от 1 до 50/)).toBeNull()
+  expect(JSON.parse(sessionStorage.getItem(SELECTION_KEY)!)).toEqual(rows)
+  if (allowed) {
+    await waitFor(() => expect((send() as HTMLButtonElement).disabled).toBe(false))
+    await approve()
+    await screen.findByRole('heading', { name: `Заявка №${fixtures.receipt.number}` })
+    expect(JSON.parse(vi.mocked(api.submit).mock.calls[0]![0]).items).toEqual(
+      rows.map(({ revision, ...row }) => ({ ...row, expected_revision: revision })),
+    )
+  } else {
+    expect((send() as HTMLButtonElement).disabled).toBe(true)
+    await approve()
+    expect(api.submit).not.toHaveBeenCalled()
+  }
 })
 it('shows unknown prices and known zero without inventing a shipping cost', async () => {
   const free = { ...product, price: '0.00' as const }
