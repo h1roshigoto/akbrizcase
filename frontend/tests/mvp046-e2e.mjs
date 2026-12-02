@@ -1,4 +1,5 @@
 import { commercialDraft, reviewCommercial, navigate, openCart, openRequest, selectDiagnosisModel, selectCatalogModel, knowledgeMode, commerceMode, refreshSession } from './portal-actions.mjs'
+import { exerciseRequestFields, finalShippingAddress, finalShippingContact } from './request-fields.mjs'
 // One real HTTPS system and linked write set. No fabricated successful response.
 import assert from 'node:assert/strict'
 import { createInterface } from 'node:readline'
@@ -119,7 +120,7 @@ async function keyboard(page, support, before, comment = null) {
   }
   await buyerField(page).focus()
   await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.type('SYNTHETIC046 Buyer')
+  await page.keyboard.type(support ? 'SYNTHETIC046 Buyer' : 'sYNTHETIC046 buyer')
   await tabTo(page, buyerEmail(page), 5, 'Email reachable by Tab')
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.type('buyer046@example.invalid')
@@ -232,6 +233,8 @@ try {
     await page.getByRole('region', { name: 'Обзор позиций' }).getByText('Цена по запросу', { exact: true }).waitFor()
     safe(!await page.getByRole('region', { name: 'Обзор позиций' }).getByText('0,00 RUB', { exact: true }).count(), 'Unknown price not zero')
     const comment = 'SYNTHETIC046 commercial ' + name
+    const confirmedComment = comment + '\nАдрес доставки учреждения: ' + finalShippingAddress
+    await exerciseRequestFields(page)
     await page.getByRole('main').getByLabel(/Комментарий|Описание проблемы/).fill(comment)
     // Required name/email, two independent confirmations and submission are
     // traversed by Tab/Shift+Tab/Space/Enter on both viewports.
@@ -240,6 +243,7 @@ try {
     await page.getByRole('heading', { name: 'Запчасти', exact: true }).waitFor()
     await page.goForward()
     await retained(page, comment)
+    await expect(commercialDraft(page).getByLabel('Адрес доставки', { exact: true })).toHaveValue(finalShippingAddress)
     await expect(page.getByRole('checkbox', { name: /Я прочитал/ })).toBeEnabled()
     await keyboard(page, false, () => requests.length)
     await checkpoint('keyboard.' + name)
@@ -303,6 +307,16 @@ try {
     await page.getByRole('heading', { name: `Заявка №${receipt.number}`, exact: true }).waitFor()
     await visible(page)
     const detail = await managerOrder(manager, staff, receipt)
+    const sent = JSON.parse(requests.at(-1).body)
+    const sentContact = sent.contact
+    safe(sentContact.phone === finalShippingContact && sentContact.name === 'SYNTHETIC046 Buyer' && sentContact.email === 'buyer046@example.invalid', 'Normalized phone and exact name and email in actual order DTO')
+    safe(sent.comment === confirmedComment && !('address' in sent), 'The current shipping address is sent in the approved comment field')
+    safe(detail.phone === sentContact.phone && detail.contact_name === sentContact.name && detail.email === sentContact.email &&
+      detail.comment === confirmedComment, 'Manager API returns saved phone, contact name, email and delivery address with the comment')
+    await expect(staff.locator('main').getByText(sentContact.phone, { exact: true })).toBeVisible()
+    await expect(staff.locator('main').getByText(sentContact.name, { exact: true })).toBeVisible()
+    await expect(staff.locator('main').getByText(sentContact.email, { exact: true })).toBeVisible()
+    await expect(staff.locator('main').getByText('Адрес доставки учреждения: ' + finalShippingAddress)).toBeVisible()
     safe(detail.items.length === 2 && detail.consent && detail.history.length === 1, 'Manager snapshots, consent and history')
     for (const key of ['known_subtotal', 'items_total', 'delivery_status', 'delivery_cost', 'total_amount', 'currency'])
       safe(detail[key] === receipt[key], 'Receipt equals committed server projection')
@@ -350,22 +364,28 @@ try {
     await current(page).getByText('Синтетический утверждённый результат', { exact: true }).waitFor()
     await page.getByRole('tab', { name: 'Подбор по шагам', exact: true }).click()
     await page.getByRole('button', { name: 'Начать заново', exact: true }).click()
-    await page.getByRole('heading', { name: 'Какая модификация у изделия?', exact: true }).waitFor()
+    await page.getByRole('heading', { name: 'Что случилось?', exact: true }).waitFor()
+    await expect(page.getByRole('heading', { name: 'Какая модификация у изделия?', exact: true })).toHaveCount(0)
     safe((await state()).reply.resolution === 'no_match', 'Restart clears the progressed server diagnosis')
     await expect(current(page).getByRole('button', { name: 'Помогло', exact: true })).toHaveCount(0)
     await page.getByRole('tab', { name: 'Чат с помощником', exact: true }).click()
+    const versionBeforeProblemPicks = (await state()).state_version
     for (const symptom of ['Не включается', 'Ложные тревоги', 'Не считает проходы', 'Сигнал не прекращается']) {
+      await expect(page.getByRole('heading', { name: 'Какая модификация у изделия?', exact: true })).toHaveCount(0)
       await page.getByRole('button', { name: symptom, exact: true }).click()
+      await page.getByRole('heading', { name: 'Какая модификация у изделия?', exact: true }).waitFor()
+      await selectDiagnosisModel(page, config.model_id, { chooseScenario: false })
       await page.getByRole('heading', { name: `Неисправность: ${symptom}`, exact: true }).waitFor()
       await page.getByText(/нет подтверждённого соответствия опубликованному сценарию/).waitFor()
       safe((await state()).reply.resolution === 'no_match', 'Unmapped symptom never starts an unrelated published tree')
+      safe((await state()).state_version === versionBeforeProblemPicks, 'Problem/model controls add no server exchanges')
       await expect(page.getByRole('button', { name: 'Синтетическая проверка оборудования', exact: true })).toHaveCount(0)
       await expect(current(page).getByRole('button', { name: 'Синтетическое наблюдение', exact: true })).toHaveCount(0)
       await expect(page.getByRole('link', { name: 'Открыть документацию', exact: true })).toBeVisible()
       await expect(current(page).getByRole('button', { name: 'Связаться со специалистом', exact: true })).toBeEnabled()
+      await page.getByRole('button', { name: 'Начать заново', exact: true }).click()
     }
     await page.getByRole('tab', { name: 'Подбор по шагам', exact: true }).click()
-    await page.getByRole('button', { name: 'Начать заново', exact: true }).click()
     await selectDiagnosisModel(page, config.model_id)
     await page.getByRole('button', { name: 'Синтетическая проверка оборудования', exact: true }).click()
     await current(page).getByText('Синтетический вопрос диагностики', { exact: true }).waitFor()
@@ -417,7 +437,7 @@ try {
     await current(page).getByRole('button', { name: 'Синтетическое наблюдение', exact: true }).click()
     await current(page).getByText('Синтетический утверждённый результат', { exact: true }).waitFor()
     await current(page).getByRole('button', { name: 'Помогло', exact: true }).click()
-    await current(page).getByRole('button',{name:'Связаться со специалистом',exact:true}).waitFor()
+    await expect(current(page).getByRole('button',{name:'Связаться со специалистом',exact:true})).toHaveCount(1)
     safe((await state()).outcome === 'resolved', 'Explicit feedback persisted')
     const before = requests.length
     await current(page).getByRole('button', { name: 'Связаться со специалистом', exact: true }).click()

@@ -18,6 +18,7 @@ import { httpOrders, type OrdersSource } from '../api/httpOrders'
 import { RequestPage } from '../pages/RequestPage'
 import { CatalogPage } from '../pages/CatalogPage'
 import { PENDING_KEY, Submission } from '../state/submission'
+import { validEmail } from '../state/requestForm'
 import { SELECTION_KEY, useSelection } from '../state/selection'
 import App from '../App'
 
@@ -106,6 +107,53 @@ async function fill() {
   await waitFor(() => expect((send() as HTMLButtonElement).disabled).toBe(false))
 }
 const exactComment = '  exact\ncomment  '
+it('keeps the fixed prefix, rejects excessive digits and blocks incomplete Russian numbers', async () => {
+  saved()
+  const api = orders()
+  render(<Harness api={api} />)
+  await fillFields()
+  const phone = screen.getByLabelText(/^Телефон/) as HTMLInputElement
+  await userEvent.clear(phone)
+  expect(phone.value).toBe('+7')
+  expect(phone.autocomplete).toBe('tel')
+  expect(phone.inputMode).toBe('tel')
+  fireEvent.change(phone, { target: {value:'+7999'} })
+  expect(phone.value).toBe('+7 (999) ')
+  fireEvent.change(phone, { target: {value:'+799912345678'} })
+  expect(phone.value).toBe('+7 (999) ')
+  fireEvent.click(reviewAction())
+  expect(screen.getByText('Введите десять цифр после +7.')).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(api.submit).not.toHaveBeenCalled()
+})
+
+it('normalizes the live name without changing remaining case and shows an accessible email format error only as applicable', async () => {
+  saved()
+  const api = orders()
+  render(<Harness api={api} />)
+  await fillFields()
+  fireEvent.change(nameField(), { target: {value: "  ёлкин john o'neill mcDONALD  "} })
+  expect((nameField() as HTMLInputElement).value).toBe("  Ёлкин John O'neill McDONALD  ")
+  const email = emailField()
+  fireEvent.change(email, { target: {value:'user@-host.example'} })
+  fireEvent.blur(email)
+  const error = 'Введите корректный адрес электронной почты'
+  expect(email.getAttribute('aria-invalid')).toBe('true')
+  expect(document.getElementById(email.getAttribute('aria-describedby')!)?.textContent).toBe(error)
+  expect(screen.getByRole('alert').textContent).toBe(error)
+  fireEvent.change(email, { target: {value:'x.name+orders@пример.рф'} })
+  expect(email.getAttribute('aria-invalid')).toBe('false')
+  expect(screen.queryByText(error)).toBeNull()
+  expect(screen.getByText('Не удалось проверить существование адреса')).toBeTruthy()
+  expect(api.submit).not.toHaveBeenCalled()
+})
+
+it('allows backend-compatible address syntax and rejects internal comments or non-domain input', () => {
+  for (const address of ['user@example.com', 'x.name+orders@example.com', '"x..y"(tag)@example.com',
+    '(outer(inner))x@example.com', 'x@−host.example', 'user@a。b.com']) expect(validEmail(address), address).toBe(true)
+  for (const address of ['x(comment)y@example.com', 'x..y@example.com', 'x@пример.рф:81',
+    'user@-host.example', 'почта@example.com']) expect(validEmail(address), address).toBe(false)
+})
 async function approve() {
   await waitFor(() => expect((accept() as HTMLInputElement).disabled).toBe(false))
   fireEvent.click(accept())
@@ -294,7 +342,7 @@ it.each([
     source: 'site',
     confirmed: true,
     consent: { version: consent.version, accepted: true },
-    contact: { name: '  Synthetic Buyer  ', email: 'buyer@example.invalid', phone: '89000000001' },
+    contact: { name: '  Synthetic Buyer  ', email: 'buyer@example.invalid', phone: '+79000000001' },
     organization_name: 'Synthetic facility',
     comment: exactComment,
   })
@@ -320,6 +368,7 @@ it.each([
 })
 it.each([
   { field: 'phone', value: '+44 1632 960123' },
+  { field: 'phone', value: '+44 1632 960123  ' },
   { field: 'email', value: 'buyer@example.invalid' },
 ] as const)('submits a service with only $field and preserves the exact contact', async ({ field, value }) => {
   saved([service])
@@ -329,7 +378,7 @@ it.each([
   const phone = screen.getByLabelText(/^Телефон/)
   fireEvent.change(field === 'phone' ? phone : emailField(), { target: { value } })
   fireEvent.click(screen.getByRole('checkbox', { name: /Согласен на обработку/ }))
-  expect((screen.getByLabelText(/^Адрес доставки/) as HTMLInputElement).disabled).toBe(true)
+  await waitFor(() => expect((screen.getByLabelText(/^Адрес доставки/) as HTMLInputElement).disabled).toBe(true))
   enterReview()
   await approve()
   await screen.findByRole('heading', { name: `Заявка №${fixtures.receipt.number}` })
@@ -338,20 +387,22 @@ it.each([
   expect(body).not.toHaveProperty('organization_name')
   expect(body).not.toHaveProperty('comment')
 })
-it('adds institution details only when explicitly copied into the visible comment', async () => {
+it('includes the final shipping address in the exact comment shown before confirmation', async () => {
   saved([product])
   const api = orders()
   render(<Harness api={api} />)
   await fillFields()
   const address = screen.getByLabelText(/^Адрес доставки/) as HTMLInputElement
   await waitFor(() => expect(address.disabled).toBe(false))
-  fireEvent.change(address, { target: { value: 'Synthetic address' } })
+  fireEvent.change(address, { target: { value: 'москва, улица ленина, дом' } })
+  expect(address.value).toBe('г. Москва, ул. Ленина, дом')
   const comment = screen.getByLabelText(/^Комментарий/) as HTMLTextAreaElement
   expect(comment.value).toBe(exactComment)
-  fireEvent.click(screen.getByRole('button', { name: 'Добавить сведения об учреждении в комментарий' }))
-  const exact = `${exactComment}\nАдрес доставки учреждения: Synthetic address`
-  expect(comment.value).toBe(exact)
   enterReview()
+  const exact = `${exactComment}\nАдрес доставки учреждения: г. Москва, ул. Ленина, д.`
+  const review = screen.getByRole('dialog')
+  expect(review.querySelector('[aria-label="Данные для отправки"] .consent-text')?.textContent).toBe(exact)
+  expect(comment.value).toBe(exactComment)
   await approve()
   expect(JSON.parse(vi.mocked(api.submit).mock.calls[0]![0]).comment).toBe(exact)
 })

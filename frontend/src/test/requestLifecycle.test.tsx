@@ -130,7 +130,8 @@ function chatSource() {
 async function openChatDraft(orders = api()) {
   mount(orders, '#chat', chatSource())
   fireEvent.click(
-    await screen.findByRole('button', { name: 'Связаться со специалистом' }),
+    within(await screen.findByRole('article', { name: 'Актуальный ответ' }))
+      .getByRole('button', { name: 'Связаться со специалистом' }),
   )
   await edit('Synthetic edited chat draft')
   return orders

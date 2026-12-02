@@ -27,6 +27,7 @@ import { ItemImage } from '../components/ItemImage'
 import { ServicePrices } from '../components/ServicePrices'
 import { DeliveryEstimate } from '../components/DeliveryEstimate'
 import { ReferenceRequestForm } from '../components/ReferenceRequestForm'
+import { addressError, deliveryComment } from '../state/requestAddress'
 import { followPortalLink } from '../components/ReferenceFooter'
 import type { QuickSupportDraft } from '../components/HomeContacts'
 
@@ -176,6 +177,7 @@ export function RequestPage({
   const [attempt, setAttempt] = useState(0)
   const [touched, setTouched] = useState(false)
   const [formChecked, setFormChecked] = useState(false)
+  const [address, setAddress] = useState('')
   const [showReview, setShowReview] = useState(false)
   const review = useRef<HTMLDialogElement>(null)
   const reviewVisible = showReview && active && state.kind !== 'success'
@@ -285,7 +287,8 @@ export function RequestPage({
     else unknown++
     shipping ||= item?.requires_shipping ?? false
   }
-  const comment = values.comment
+  const comment = deliveryComment(values.comment, address, shipping)
+  const addressProblem = shipping ? addressError(address) : undefined
   const errors = validateForm(
     { ...values, comment, city: shipping ? values.city : '' },
     isSupport,
@@ -313,6 +316,7 @@ export function RequestPage({
       !accepted ||
       !confirmed ||
       Object.keys(errors).length ||
+      addressProblem ||
       !consent.data
     )
       return
@@ -596,6 +600,7 @@ export function RequestPage({
             {!selection.items.length && <p role="alert">Добавьте позиции из каталога, чтобы оформить коммерческую заявку.</p>}
             {!touched && errors.city && <p role="alert">{errors.city}</p>}
             {touched && Object.values(errors).map((error) => <p key={error} role="alert">{error}</p>)}
+            {addressProblem && <p role="alert">{addressProblem}</p>}
           </section>}
           <section aria-label="Политика до отправки">
             <a href="/privacy-policy" target="_blank" rel="noopener noreferrer">
@@ -735,7 +740,10 @@ export function RequestPage({
         </div>
         <div className="reqgrid">
           <ReferenceRequestForm values={values} onField={setField} disabled={!editing} shipping={shipping}
-            checked={formChecked} onCheck={setFormChecked} onReview={() => {
+            address={address} onAddress={setAddress}
+            addressEditable={shipping || !selection.items.length || unavailable || details.status !== 'success'}
+            checked={formChecked} onCheck={setFormChecked} onReview={(reviewAddress) => {
+              setAddress(reviewAddress)
               if (!selection.items.length && values.comment.trim() && onEmptyRequest) {
                 const { city: _city, ...draft } = values
                 onEmptyRequest(draft)

@@ -45,21 +45,30 @@ function mount({ lose = '', holdText }: { lose?: string; holdText?: Promise<void
 const active = () => within(screen.getByRole('article', { name: 'Актуальный ответ' }))
 // The quick choice and deliberately identical scenario title need scoped clicks.
 async function startGeneral(user: ReturnType<typeof userEvent.setup>) {
+  await screen.findByRole('heading', { name: 'Что случилось?' })
+  expect(screen.queryByRole('heading', {name:'Какая модификация у изделия?'})).toBeNull()
+  await user.click(await screen.findByRole('button', {name:'Не включается'}))
   await user.click(await screen.findByRole('button', { name: fixtures.models.items[0]!.name }))
+  await user.click(screen.getByRole('button', {name:'Выбрать опубликованный сценарий'}))
   await user.click(await within(screen.getByLabelText('Опубликованные сценарии')).findByRole('button', { name: 'Не включается' }))
   await active().findByText('SYNTHETIC approved question')
 }
 it.each(['Не включается', 'Ложные тревоги', 'Не считает проходы', 'Сигнал не прекращается'])('does not infer a scenario mapping for %s or keep old actions under it', async symptom => {
   const { api, user } = mount()
   await startGeneral(user)
+  await user.click(screen.getByRole('button', {name:'Начать заново'}))
+  await screen.findByRole('heading', {name:'Что случилось?'})
+  const before = api.send.mock.calls.length
   await user.click(screen.getByRole('button', { name: symptom }))
+  await user.click(await screen.findByRole('button', {name:fixtures.models.items[0]!.name}))
   await screen.findByText(/нет подтверждённого соответствия опубликованному сценарию/)
   expect(screen.getByRole('heading', { name: `Неисправность: ${symptom}` })).toBeTruthy()
   expect(screen.getByRole('link', { name: 'Открыть документацию' }).getAttribute('href')).toBe('#docs')
   expect(active().queryByRole('button', { name: 'SYNTHETIC observation' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Unrelated server scenario' })).toBeNull()
   expect(screen.queryByLabelText('Опубликованные сценарии')).toBeNull()
-  expect(api.send.mock.calls.map(([wire]) => JSON.parse(wire).input).slice(-2)).toEqual([{ type: 'select_mode', mode: 'knowledge' }, { type: 'select_mode', mode: 'diagnose' }])
+  expect(api.send.mock.calls.map(([wire]) => JSON.parse(wire).input).at(-1)).toEqual({ type: 'select_mode', mode: 'knowledge' })
+  expect(api.send).toHaveBeenCalledTimes(before)
   expect(api.send.mock.calls.filter(([wire]) => JSON.parse(wire).input.type === 'start_diagnosis')).toHaveLength(1)
 })
 it('really resets progressed diagnosis, shares chat/wizard state and replays a lost transition once', async () => {
@@ -74,7 +83,7 @@ it('really resets progressed diagnosis, shares chat/wizard state and replays a l
   expect(transitions()).toBe(1)
   await user.click(screen.getByRole('tab', { name: 'Подбор по шагам' }))
   await user.click(screen.getByRole('button', { name: 'Начать заново' }))
-  await screen.findByRole('heading', { name: 'Какая модификация у изделия?' })
+  await screen.findByRole('heading', { name: 'Что случилось?' })
   expect(active().queryByText('SYNTHETIC approved result')).toBeNull()
   await user.click(screen.getByRole('tab', { name: 'Чат с помощником' }))
   await startGeneral(user)
@@ -84,7 +93,7 @@ it('really resets progressed diagnosis, shares chat/wizard state and replays a l
 it('keeps an uncertain reset command for exact retry without relabelling the old diagnostic actions', async () => {
   const { api, user } = mount({ lose: 'reset' })
   await startGeneral(user)
-  await user.click(screen.getByRole('button', { name: 'Ложные тревоги' }))
+  await user.click(screen.getByRole('button', { name: 'Начать заново' }))
   await screen.findByText(/Исход запроса неизвестен/)
   expect(screen.queryByRole('heading', { name: 'Неисправность: Ложные тревоги' })).toBeNull()
   expect(active().getByRole('button', { name: 'SYNTHETIC observation' }).hasAttribute('disabled')).toBe(true)
@@ -94,6 +103,7 @@ it('keeps an uncertain reset command for exact retry without relabelling the old
   expect(api.send.mock.calls.at(-1)![0]).toBe(wire)
   expect(active().queryByRole('button', { name: 'SYNTHETIC observation' })).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Ложные тревоги' }))
+  await user.click(await screen.findByRole('button', {name:fixtures.models.items[0]!.name}))
   await screen.findByRole('heading', { name: 'Неисправность: Ложные тревоги' })
 })
 
@@ -115,12 +125,11 @@ it('keeps chat history and a delayed chat response out of the step panel', async
   await user.click(steps)
   noChat()
   release()
-  await screen.findByRole('heading', { name: 'Какая модификация у изделия?' })
+  await screen.findByRole('heading', { name: 'Что случилось?' })
   noChat()
   expect(api.send.mock.calls.map(([wire]) => JSON.parse(wire).input)).toEqual([
     { type: 'select_mode', mode: 'knowledge' },
     { type: 'text', value: 'SYNTHETIC request' },
-    { type: 'select_mode', mode: 'diagnose' },
   ])
   await user.click(chat)
   await screen.findByText('SYNTHETIC delayed chat answer')
@@ -143,7 +152,7 @@ it('keeps recovery available in steps after a chat error and replays the same re
   expect(screen.queryByRole('log')).toBeNull()
   expect(steps.queryByText(/Исход запроса неизвестен/)).toBeNull()
   await user.click(steps.getByRole('button', { name: 'Повторить тот же запрос' }))
-  await steps.findByRole('heading', { name: 'Какая модификация у изделия?' })
+  await steps.findByRole('heading', { name: 'Что случилось?' })
   expect(api.send.mock.calls.filter(([body]) => body === wire)).toHaveLength(2)
   expect(steps.queryByText('SYNTHETIC delayed chat answer')).toBeNull()
 })

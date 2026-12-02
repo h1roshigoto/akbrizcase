@@ -6,10 +6,13 @@ import {
   type FormEvent,
 } from 'react'
 import type { CatalogSource } from '../api/catalog'
+import type { ChatInput } from '../api/httpChat'
 import type { ChatReply, UUID } from '../api/types'
 import { MAX_REQUEST_ITEMS, type Selection } from '../state/selection'
 import { ChatController } from './controller'
 import { DiagnosisMenu } from './DiagnosisMenu'
+import { symptoms, type DiagnosisChoice } from './diagnosisChoice'
+import { isSupportAction, preferredSupportAction } from './supportAction'
 import { ReplyView } from './ReplyView'
 import detector from '../design/assets/detector.png'
 
@@ -40,8 +43,6 @@ export function ChatPage({
   const state = useSyncExternalStore(controller.subscribe, controller.snapshot)
   const [opened, setOpened] = useState(false)
   const [text, setText] = useState('')
-  const [symptom, setSymptom] = useState<string | null>(null)
-  const [pickRevision, setPickRevision] = useState(0)
   const [actionBusy, setActionBusy] = useState(false)
   const actionLock = useRef(false)
   const alive = useRef<AbortController | null>(null)
@@ -61,8 +62,14 @@ export function ChatPage({
   const disabled =
     state.busy || !state.ready || state.pending || actionBusy || !opened
   const reply = opened ? state.reply : null
+  const currentExchange = state.messages.find(m => m.state_version === state.version)
+  const systemReply = reply?.resolution === 'no_match' && (
+    (state.version === 0 && !reply.sources.length && !reply.items.length &&
+      reply.actions.every(isSupportAction) && reply.buttons.every(button => button.input.type === 'select_mode')) ||
+    (currentExchange && state.controlMessageIds.has(currentExchange.message_id))
+  )
+  const activeDiagnosis = reply?.mode === 'diagnose' && reply.resolution !== 'no_match' && state.version > 0
   const visibleNotice = /^Режим (переключён|подтверждён) сервером\./.test(state.notice) ? '' : state.notice
-  const stepModeRequested = useRef(false)
   const mode = useRef(presentation)
   const modeRevision = useRef(0)
   useEffect(() => {
@@ -70,15 +77,17 @@ export function ChatPage({
     modeRevision.current++
     setNotice(null)
   }, [presentation])
-  useEffect(() => {
-    if (presentation !== 'steps') {
-      stepModeRequested.current = false
-      return
-    }
-    if (!opened || !state.ready || state.busy || state.pending || state.error || reply?.mode === 'diagnose' || stepModeRequested.current) return
-    stepModeRequested.current = true
-    void controller.send({ type: 'select_mode', mode: 'diagnose' })
-  }, [controller, opened, presentation, reply?.mode, state.ready, state.busy, state.pending, state.error])
+  const support = (action?: ChatReply['actions'][number]) => {
+    if (disabled || actionLock.current) return
+    const owner = controller.supportContext(action)
+    if (owner && onSupport)
+      onSupport(action && 'comment_draft' in action.payload ? action.payload.comment_draft ?? null : null, owner)
+  }
+  const specialist = (step: boolean) => onSupport && (
+    <button className={step ? 'wz-o' : 'chip'} disabled={disabled} onClick={() => support(systemReply && reply ? preferredSupportAction(reply.actions) : undefined)}>
+      Связаться со специалистом
+    </button>
+  )
   const act = async (action: ChatReply['actions'][number]) => {
     const current = controller.snapshot()
     if (
@@ -90,20 +99,6 @@ export function ChatPage({
       !reply?.actions.includes(action)
     )
       return
-    if (
-      action.type === 'contact_specialist' ||
-      (action.type === 'open_request_form' && action.payload.kind === 'support')
-    ) {
-      const owner = controller.supportContext(action)
-      if (owner && onSupport)
-        onSupport(
-          'comment_draft' in action.payload
-            ? (action.payload.comment_draft ?? null)
-            : null,
-          owner,
-        )
-      return
-    }
     const signal = alive.current!.signal
     const initiatedIn = modeRevision.current
     const currentPanel = () => !signal.aborted && modeRevision.current === initiatedIn
@@ -170,62 +165,61 @@ export function ChatPage({
         setText(value => value === submitted ? '' : value)
     })()
   }
-  // A same-mode selection deliberately preserves the server's pinned tree.
-  // Leave diagnosis first; only publish the new local choice after both ACKs.
-  const pickDiagnosis = async (nextSymptom: string | null) => {
-    if (disabled || actionLock.current) return
-    const initiatedIn = modeRevision.current
-    actionLock.current = true
-    setActionBusy(true)
+  const chooseProblem = (problem: DiagnosisChoice['problem']) => {
+    controller.chooseDiagnosis({ problem, model: null })
     setActionNotice('')
-    const accepted = (mode: 'knowledge' | 'diagnose') => {
-      const next = controller.snapshot()
-      return next.ready && !next.error && !next.pending && next.reply?.mode === mode &&
-        /^Режим (переключён|подтверждён) сервером\./.test(next.notice)
-    }
-    try {
-      if (controller.snapshot().reply?.mode === 'diagnose') {
-        await controller.send({ type: 'select_mode', mode: 'knowledge' })
-        if (!accepted('knowledge')) return
-      }
+  }
+  const resetDiagnosis = () => {
+    setActionNotice('')
+    // Same-mode selection preserves the server's pinned tree.
+    if (activeDiagnosis) void controller.send({ type: 'select_mode', mode: 'knowledge' })
+    else controller.chooseDiagnosis(null)
+  }
+  const startDiagnosis = async (input: ChatInput) => {
+    if (disabled) return
+    setActionNotice('')
+    if (controller.snapshot().reply?.mode !== 'diagnose') {
       await controller.send({ type: 'select_mode', mode: 'diagnose' })
-      if (!accepted('diagnose')) return
-      setSymptom(nextSymptom)
-      setPickRevision(n => n + 1)
-      if (presentation === 'chat') setText('')
-    } finally {
-      // Pending commands remain owned by ChatController and retry byte-for-byte.
-      // After a failed reset, retry/refresh first, then choose the problem again.
-      if (!alive.current?.signal.aborted) {
-        if (modeRevision.current === initiatedIn && !accepted('diagnose')) setActionNotice('Выбор неисправности не завершён. Восстановите сессию и повторите выбор или нажмите «Начать заново».')
-        setActionBusy(false)
-      }
-      actionLock.current = false
+      const current = controller.snapshot()
+      if (!current.ready || current.error || current.pending || current.reply?.mode !== 'diagnose') return
     }
+    await controller.send(input)
   }
   const askIndicator = async (name: string) => {
     if (disabled) return
     if (presentation === 'steps') onPresentation?.('chat')
-    await controller.send({ type: 'select_mode', mode: 'knowledge' })
+    if (controller.snapshot().reply?.mode !== 'knowledge')
+      await controller.send({ type: 'select_mode', mode: 'knowledge' })
     const next = controller.snapshot()
     if (next.ready && !next.error && !next.pending && next.reply?.mode === 'knowledge')
       await controller.send({ type: 'text', value: `Индикатор: ${name}` })
   }
-  const currentReply = (step: boolean) => reply && <ReplyView
-    reply={!step && symptom ? { ...reply, buttons: reply.buttons.filter(b => b.input.type !== 'start_diagnosis') } : reply}
+  const currentReply = (step: boolean) => reply && !systemReply && <ReplyView
+    reply={reply}
     current
     step={step}
     disabled={disabled}
     onInput={input => { setActionNotice(''); void controller.send(input) }}
     onAction={action => void act(action)}
+    {...(onSupport && { onSpecialist: support })}
     onItem={openItem}
   />
-  const diagnosis = (step: boolean) => <DiagnosisMenu key={pickRevision} disabled={disabled}
-    symptom={step ? null : symptom}
-    onStart={input => { setActionNotice(''); void controller.send(input) }} />
-  const refreshSteps = () => {
-    stepModeRequested.current = false
-    void controller.refresh()
+  const diagnosis = (step: boolean) => {
+    if (activeDiagnosis) return null
+    const content = state.diagnosis ? <DiagnosisMenu disabled={disabled} choice={state.diagnosis}
+      onChoose={choice => controller.chooseDiagnosis(choice)} onStart={input => void startDiagnosis(input)}
+      specialist={<div className={step ? 'wz-opts' : 'chips'}>{specialist(step)}</div>} /> :
+    <section className={step ? 'wizard-step' : 'm bot'} aria-label="Начало диагностики">
+      <h3 className="wz-q">Что случилось?</h3>
+      <div className={step ? 'wz-opts' : 'chips'}>
+        {symptoms.map(problem => <button className={step ? 'wz-o' : 'chip'} disabled={disabled} key={problem}
+          onClick={() => chooseProblem(problem)}>{problem}</button>)}
+        {specialist(step)}
+      </div>
+    </section>
+    return systemReply || (step && reply?.mode !== 'diagnose')
+      ? <article aria-label="Актуальный ответ">{content}</article>
+      : content
   }
   const recovery = <>
     {state.storageFailed && <p className="inline-error" role="alert">Хранилище сессии недоступно или запись не удалась. Восстановление после обновления страницы и сохранение запроса для повтора не гарантируются.</p>}
@@ -248,12 +242,14 @@ export function ChatPage({
         <div className="top"><div className="ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a1 1 0 0 1 1 1v1.1A7 7 0 0 1 19 11v1h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1v1a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1v-1a7 7 0 0 1 6-6.9V3a1 1 0 0 1 1-1Zm-3 9a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z" /></svg></div><div><b>Помощник по МТД-КА</b><small>Отвечает по документам завода</small></div></div>
         <div className="msgs" id="msgs" role="log" aria-live="polite">
           <p className="chat-privacy">Не указывайте в чате ФИО, телефон, email и другие персональные данные. Для обращения используйте предназначенную для этого форму.</p>
-          {reply && <><div className="m bot">Здравствуйте! Я помогу разобраться с неисправностью металлодетектора МТД-КА и заказать запчасть. Что случилось?</div>
-            <div className="chips">{['Не включается','Ложные тревоги','Не считает проходы','Сигнал не прекращается'].map(label => <button className="chip" disabled={disabled} key={label} onClick={() => void pickDiagnosis(label)}>{label}</button>)}<button className="chip" disabled={disabled} onClick={() => void controller.send({type:'select_mode',mode:'commerce'})}>Нужна запчасть</button><button className="chip" disabled={disabled} onClick={() => onPresentation?.('steps')}>Подбор по шагам</button></div>
-            {symptom && <div className="m me">{symptom}</div>}
-            {reply.mode === 'diagnose' && diagnosis(false)}
+          {reply && <>
+            {diagnosis(false)}
+            <div className="chips"><button className="chip" disabled={disabled || reply.mode === 'commerce'} onClick={() => void controller.send({type:'select_mode',mode:'commerce'})}>Нужна запчасть</button><button className="chip" disabled={disabled} onClick={() => onPresentation?.('steps')}>Подбор по шагам</button>
+              {(activeDiagnosis || state.diagnosis) && <button className="chip" disabled={disabled} onClick={resetDiagnosis}>Начать заново</button>}
+            </div>
             {state.next && <button className="chip" disabled={disabled} onClick={() => void controller.more()}>Загрузить предыдущие ответы</button>}
-            {state.messages.filter(m => m.state_version !== state.version).map(m => <ReplyView key={m.message_id} reply={m.reply} />)}
+            {state.messages.filter(m => m.state_version !== state.version && !state.controlMessageIds.has(m.message_id)).map(m => <ReplyView key={m.message_id}
+              reply={m.reply} disabled={disabled} {...(onSupport && { onSpecialist: support })} />)}
             {currentReply(false)}
             {reply.mode === 'commerce' && <div className="chips"><button className="chip" disabled={disabled} onClick={onBack}>Перейти в каталог</button></div>}
           </>}
@@ -263,28 +259,22 @@ export function ChatPage({
       </section> : (
         <section className="panel wz" id="p-wizard" role="tabpanel" aria-labelledby="t-wizard">
           <div id="wizard">
-            {reply?.mode === 'diagnose' ? <>
+            {reply ? <>
               {diagnosis(true)}
-              {currentReply(true)}
+              {reply.mode === 'diagnose' && currentReply(true)}
               <div className="wz-end">
                 <button className="lnk" onClick={() => onPresentation?.('chat')}>Обсудить в чате</button>
-                <button className="lnk" disabled={disabled} onClick={() => void pickDiagnosis(null)}>Начать заново</button>
+                {(activeDiagnosis || state.diagnosis) && <button className="lnk" disabled={disabled} onClick={resetDiagnosis}>Начать заново</button>}
               </div>
             </> : state.busy || !opened ? <p className="wz-lead" role="status">Подготавливаем пошаговый подбор…</p> : null}
             {actionNotice && <p role="status">{actionNotice}</p>}
             {state.terminal ? (
-              <button className="wz-o" disabled={state.busy} onClick={() => {
-                stepModeRequested.current = false
-                void controller.start()
-              }}>Создать новую сессию</button>
+              <button className="wz-o" disabled={state.busy} onClick={() => void controller.start()}>Создать новую сессию</button>
             ) : (state.error || (state.pending && !state.busy)) && (
               <div className="wz-opts">
                 <p role="alert">{state.pending ? 'Сначала завершите предыдущий запрос к помощнику.' : 'Не удалось продолжить пошаговый подбор. Перечитайте сессию.'}</p>
-                <button className="wz-o" disabled={state.busy || actionBusy} onClick={refreshSteps}>Перечитать сессию</button>
-                {state.pending && <button className="wz-o" disabled={state.busy || actionBusy} onClick={() => {
-                  stepModeRequested.current = false
-                  void controller.retry()
-                }}>Повторить тот же запрос</button>}
+                <button className="wz-o" disabled={state.busy || actionBusy} onClick={() => void controller.refresh()}>Перечитать сессию</button>
+                {state.pending && <button className="wz-o" disabled={state.busy || actionBusy} onClick={() => void controller.retry()}>Повторить тот же запрос</button>}
               </div>
             )}
           </div>

@@ -21,12 +21,14 @@ export async function openRequest(page) {
   if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Оформить заявку', exact: true }).click()
   else await navigate(page, 'Заявка')
 }
-export async function selectDiagnosisModel(page, id) {
+export async function selectDiagnosisModel(page, id, { chooseScenario = true } = {}) {
   const response = await page.request.get(new URL('/api/v1/equipment-models?limit=100', page.url()).href)
   expect(response.status()).toBe(200)
   const model = (await response.json()).items.find(row => row.id === id)
   expect(model).toBeTruthy()
-  await page.getByRole('main').getByRole('button', {name: model.name, exact: true}).click()
+  if (chooseScenario) await page.getByLabel('Начало диагностики', { exact: true }).getByRole('button', { name: 'Не включается', exact: true }).click()
+  await page.getByLabel('Модель для диагностики').getByRole('button', {name: model.name, exact: true}).click()
+  if (chooseScenario) await page.getByRole('button', { name: 'Выбрать опубликованный сценарий', exact: true }).click()
 }
 export async function selectCatalogModel(page, id) {
   const response = await page.request.get(new URL('/api/v1/equipment-models?limit=100', page.url()).href)
@@ -53,7 +55,8 @@ export async function commerceMode(page) {
 }
 export async function diagnosisMode(page) {
   await page.getByRole('tab', {name:'Подбор по шагам', exact:true}).click()
-  await expect(page.getByRole('heading', {name:'Какая модификация у изделия?',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading', {name:'Что случилось?',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading', {name:'Какая модификация у изделия?',exact:true})).toHaveCount(0)
 }
 export async function refreshSession(page) {
   await page.reload()
