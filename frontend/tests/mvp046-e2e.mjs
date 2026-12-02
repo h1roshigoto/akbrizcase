@@ -1,4 +1,5 @@
-import { navigate, openCart, openRequest, selectDiagnosisModel, selectCatalogModel, knowledgeMode, commerceMode, refreshSession } from './portal-actions.mjs'
+import { commercialDraft, reviewCommercial, navigate, openCart, openRequest, selectDiagnosisModel, selectCatalogModel, knowledgeMode, commerceMode, refreshSession } from './portal-actions.mjs'
+import { exerciseRequestFields, finalShippingAddress, finalShippingContact } from './request-fields.mjs'
 // One real HTTPS system and linked write set. No fabricated successful response.
 import assert from 'node:assert/strict'
 import { createInterface } from 'node:readline'
@@ -70,61 +71,80 @@ async function newContext(viewport = { width: 1280, height: 800 }) {
 }
 async function visible(page) {
   safe(!await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'No horizontal overflow')
-  safe(await page.getByRole('main').count() === 1, 'One main region')
-  for (const target of [page.getByRole('main').getByLabel('Контактное имя', { exact: false }), send(page)]) {
+  safe(await page.locator('main:visible').count() === 1, 'One main region')
+  const dialog = page.getByRole('dialog', { name: 'Проверка заявки перед отправкой' })
+  const controls = await dialog.isVisible()
+    ? [send(page)]
+    : [page.locator('main:visible').getByLabel(/Контактное имя|Контактное лицо/), send(page)]
+  for (const target of controls) {
     if (await target.count()) {
       await target.scrollIntoViewIfNeeded()
       await expect(target).toBeInViewport()
     }
   }
 }
+const active = page => page.locator('main:visible')
+const buyerField = page => active(page).getByLabel(/Контактное имя|Контактное лицо/)
+const buyerEmail = page => active(page).getByLabel(/^Email$|^E-mail/)
 async function fields(page, comment) {
-  await page.getByRole('main').getByLabel('Контактное имя', { exact: false }).fill('SYNTHETIC046 Buyer')
-  await page.getByRole('main').getByLabel('Email', { exact: true }).fill('buyer046@example.invalid')
-  await page.getByRole('main').getByLabel(/Комментарий|Описание проблемы/).fill(comment)
-  await page.getByRole('main').getByText(/Версия: SYNTHETIC-/).waitFor()
+  await buyerField(page).fill('SYNTHETIC046 Buyer')
+  await buyerEmail(page).fill('buyer046@example.invalid')
+  await active(page).getByLabel(/Комментарий|Описание проблемы/).fill(comment)
+  await active(page).getByText(/Версия: SYNTHETIC-/).waitFor()
   await visible(page)
 }
 async function retained(page, comment) {
-  await expect(page.getByRole('main').getByLabel('Контактное имя', { exact: false })).toHaveValue('SYNTHETIC046 Buyer')
-  await expect(page.getByRole('main').getByLabel('Email', { exact: true })).toHaveValue('buyer046@example.invalid')
-  await expect(page.getByRole('main').getByLabel(/Комментарий|Описание проблемы/)).toHaveValue(comment)
+  await expect(buyerField(page)).toHaveValue('SYNTHETIC046 Buyer')
+  await expect(buyerEmail(page)).toHaveValue('buyer046@example.invalid')
+  await expect(active(page).getByLabel(/Комментарий|Описание проблемы/)).toHaveValue(comment)
 }
 async function approve(page, support = false) {
+  if (!support) await reviewCommercial(page)
   await page.getByRole('checkbox', { name: /Я прочитал/ }).check()
   await page.getByRole('checkbox', { name: support ? /Подтверждаю окончательное/ : /Подтверждаю показанные/ }).check()
+}
+async function tabTo(page, control, maximum, message) {
+  for (let i = 0; i < maximum && !await control.evaluate(el => el === document.activeElement); i++)
+    await page.keyboard.press('Tab')
+  safe(await control.evaluate(el => el === document.activeElement), message)
 }
 async function keyboard(page, support, before, comment = null) {
   const consent = page.getByRole('checkbox', { name: /Я прочитал/ })
   const confirmation = page.getByRole('checkbox', { name: support ? /Подтверждаю окончательное/ : /Подтверждаю показанные/ })
-  // Consent text alone does not establish current policy/catalog readiness.
-  await expect(consent).toBeEnabled()
-  await expect(confirmation).toBeEnabled()
-  const name = page.getByRole('main').getByLabel('Контактное имя', { exact: false })
-  await name.focus()
+  if (!support) {
+    if (await page.getByRole('dialog', { name: 'Проверка заявки перед отправкой' }).isVisible())
+      await page.keyboard.press('Escape')
+    const form = commercialDraft(page)
+    await form.getByLabel(/Название учреждения/).fill('Synthetic Institution')
+    await form.getByLabel(/^Телефон/).fill('89000000001')
+  }
+  await buyerField(page).focus()
   await page.keyboard.press('ControlOrMeta+A')
-  await page.keyboard.type('SYNTHETIC046 Buyer')
-  await page.keyboard.press('Enter')
-  safe(before() === 0, 'Enter while unconfirmed cannot submit')
-  await expect(page.getByRole('alert').first()).toBeVisible()
-  const email = page.getByRole('main').getByLabel('Email', { exact: true })
-  // Reach email using actual Tab traversal, allowing the optional phone field.
-  for (let i = 0; i < 5 && !await email.evaluate(el => el === document.activeElement); i++)
-    await page.keyboard.press('Tab')
-  safe(await email.evaluate(el => el === document.activeElement), 'Email reachable by Tab')
+  await page.keyboard.type(support ? 'SYNTHETIC046 Buyer' : 'sYNTHETIC046 buyer')
+  await tabTo(page, buyerEmail(page), 5, 'Email reachable by Tab')
   await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.type('buyer046@example.invalid')
   if (support) {
-    const description = page.getByRole('main').getByLabel(/Описание проблемы/)
-    for (let i = 0; i < 8 && !await description.evaluate(el => el === document.activeElement); i++)
-      await page.keyboard.press('Tab')
-    safe(await description.evaluate(el => el === document.activeElement), 'Support description reachable by Tab')
+    const description = active(page).getByLabel(/Описание проблемы/)
+    await tabTo(page, description, 8, 'Support description reachable by Tab')
     await page.keyboard.press('ControlOrMeta+A')
     await page.keyboard.type(comment)
+  } else {
+    const form = commercialDraft(page)
+    const optIn = form.getByRole('checkbox')
+    await tabTo(page, optIn, 8, 'Review acceptance reachable by Tab')
+    if (!await optIn.isChecked()) await page.keyboard.press('Space')
+    await tabTo(page, form.getByRole('button', { name: 'Отправить заявку', exact: true }), 4, 'Open review reachable by Tab')
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('dialog', { name: 'Проверка заявки перед отправкой' })).toBeVisible()
   }
-  for (let i = 0; i < 20 && !await consent.evaluate(el => el === document.activeElement); i++)
-    await page.keyboard.press('Tab')
-  safe(await consent.evaluate(el => el === document.activeElement), 'Consent reachable by Tab')
+  await expect(consent).toBeEnabled()
+  await expect(confirmation).toBeEnabled()
+  await send(page).focus()
+  await page.keyboard.press('Enter')
+  safe(before() === 0, 'Enter while unconfirmed cannot submit')
+  await expect(page.getByRole('alert').first()).toBeVisible()
+  await tabTo(page, consent, 35, 'Consent reachable by Tab')
   await page.keyboard.press('Space')
   await page.keyboard.press('Tab')
   safe(await confirmation.evaluate(el => el === document.activeElement), 'Confirmation follows consent')
@@ -183,7 +203,8 @@ async function postForm(page, label, expected = 303) {
     page.waitForNavigation({ waitUntil: 'load' }),
     page.getByRole('button', { name: label, exact: true }).click(),
   ])
-  safe(response.status() === expected, 'Actual SQLAdmin mutation status')
+  const actual = response.status()
+  safe(actual === expected, 'Actual SQLAdmin mutation status (HTTP ' + actual + ', expected ' + expected + ')')
 }
 
 try {
@@ -209,10 +230,11 @@ try {
     await selection.getByLabel('Количество DEMO-P-001', { exact: true }).fill('2')
     await selection.getByLabel('Количество DEMO-S-001', { exact: true }).fill('3')
     await openRequest(page)
-    await page.getByText('SYNTHETIC DEMO/TEST CONSENT PLACEHOLDER.', { exact: false }).waitFor()
     await page.getByRole('region', { name: 'Обзор позиций' }).getByText('Цена по запросу', { exact: true }).waitFor()
     safe(!await page.getByRole('region', { name: 'Обзор позиций' }).getByText('0,00 RUB', { exact: true }).count(), 'Unknown price not zero')
     const comment = 'SYNTHETIC046 commercial ' + name
+    const confirmedComment = comment + '\nАдрес доставки учреждения: ' + finalShippingAddress
+    await exerciseRequestFields(page)
     await page.getByRole('main').getByLabel(/Комментарий|Описание проблемы/).fill(comment)
     // Required name/email, two independent confirmations and submission are
     // traversed by Tab/Shift+Tab/Space/Enter on both viewports.
@@ -221,6 +243,7 @@ try {
     await page.getByRole('heading', { name: 'Запчасти', exact: true }).waitFor()
     await page.goForward()
     await retained(page, comment)
+    await expect(commercialDraft(page).getByLabel('Адрес доставки', { exact: true })).toHaveValue(finalShippingAddress)
     await expect(page.getByRole('checkbox', { name: /Я прочитал/ })).toBeEnabled()
     await keyboard(page, false, () => requests.length)
     await checkpoint('keyboard.' + name)
@@ -229,7 +252,8 @@ try {
       await rpc('consent')
       let pending = orderResponse(page)
       await page.keyboard.press('Enter')
-      safe((await pending).status() === 409, 'Real consent conflict')
+      const consentStatus = (await pending).status()
+      safe(consentStatus === 409, 'Real consent conflict (HTTP ' + consentStatus + ')')
       await page.getByRole('button', { name: 'Пересмотреть заявку' }).click()
       await page.getByText('Версия: SYNTHETIC-DEMO-ONLY-MVP046-v2', { exact: true }).waitFor()
       await retained(page, comment)
@@ -238,10 +262,13 @@ try {
       await rpc('price')
       pending = orderResponse(page)
       await send(page).click()
-      safe((await pending).status() === 409, 'Real price conflict')
+      const priceStatus = (await pending).status()
+      safe(priceStatus === 409, 'Real price conflict (HTTP ' + priceStatus + ')')
       await page.getByRole('button', { name: 'Пересмотреть заявку' }).click()
       await retained(page, comment)
+      await page.getByRole('button', { name: 'Вернуться к форме' }).click()
       await page.getByRole('button', { name: 'Принять обновление DEMO-P-001', exact: true }).click()
+      await reviewCommercial(page)
       safe(!await page.getByRole('checkbox', { name: /Подтверждаю показанные/ }).isChecked(), 'Price review requires confirmation')
       safe(requests.length === 2, 'No automatic conflict resend')
       await approve(page)
@@ -280,6 +307,16 @@ try {
     await page.getByRole('heading', { name: `Заявка №${receipt.number}`, exact: true }).waitFor()
     await visible(page)
     const detail = await managerOrder(manager, staff, receipt)
+    const sent = JSON.parse(requests.at(-1).body)
+    const sentContact = sent.contact
+    safe(sentContact.phone === finalShippingContact && sentContact.name === 'SYNTHETIC046 Buyer' && sentContact.email === 'buyer046@example.invalid', 'Normalized phone and exact name and email in actual order DTO')
+    safe(sent.comment === confirmedComment && !('address' in sent), 'The current shipping address is sent in the approved comment field')
+    safe(detail.phone === sentContact.phone && detail.contact_name === sentContact.name && detail.email === sentContact.email &&
+      detail.comment === confirmedComment, 'Manager API returns saved phone, contact name, email and delivery address with the comment')
+    await expect(staff.locator('main').getByText(sentContact.phone, { exact: true })).toBeVisible()
+    await expect(staff.locator('main').getByText(sentContact.name, { exact: true })).toBeVisible()
+    await expect(staff.locator('main').getByText(sentContact.email, { exact: true })).toBeVisible()
+    await expect(staff.locator('main').getByText('Адрес доставки учреждения: ' + finalShippingAddress)).toBeVisible()
     safe(detail.items.length === 2 && detail.consent && detail.history.length === 1, 'Manager snapshots, consent and history')
     for (const key of ['known_subtotal', 'items_total', 'delivery_status', 'delivery_cost', 'total_amount', 'currency'])
       safe(detail[key] === receipt[key], 'Receipt equals committed server projection')
@@ -296,7 +333,8 @@ try {
       await expect(notice).toContainText('failed')
       const retried = staff.waitForResponse(r => new URL(r.url()).pathname.endsWith('/retry-notification'))
       await staff.getByRole('button', { name: 'Повторить уведомление', exact: true }).click()
-      safe((await retried).status() === 303, 'Protected retry PRG')
+      const retryStatus = (await retried).status()
+      safe(retryStatus === 303, "Protected retry PRG actual HTTP " + retryStatus)
       await expect(notice).toContainText('pending')
       await rpc('retried')
       await rpc('send')
@@ -326,22 +364,28 @@ try {
     await current(page).getByText('Синтетический утверждённый результат', { exact: true }).waitFor()
     await page.getByRole('tab', { name: 'Подбор по шагам', exact: true }).click()
     await page.getByRole('button', { name: 'Начать заново', exact: true }).click()
-    await page.getByRole('heading', { name: 'Какая модификация у изделия?', exact: true }).waitFor()
+    await page.getByRole('heading', { name: 'Что случилось?', exact: true }).waitFor()
+    await expect(page.getByRole('heading', { name: 'Какая модификация у изделия?', exact: true })).toHaveCount(0)
     safe((await state()).reply.resolution === 'no_match', 'Restart clears the progressed server diagnosis')
     await expect(current(page).getByRole('button', { name: 'Помогло', exact: true })).toHaveCount(0)
     await page.getByRole('tab', { name: 'Чат с помощником', exact: true }).click()
+    const versionBeforeProblemPicks = (await state()).state_version
     for (const symptom of ['Не включается', 'Ложные тревоги', 'Не считает проходы', 'Сигнал не прекращается']) {
+      await expect(page.getByRole('heading', { name: 'Какая модификация у изделия?', exact: true })).toHaveCount(0)
       await page.getByRole('button', { name: symptom, exact: true }).click()
+      await page.getByRole('heading', { name: 'Какая модификация у изделия?', exact: true }).waitFor()
+      await selectDiagnosisModel(page, config.model_id, { chooseScenario: false })
       await page.getByRole('heading', { name: `Неисправность: ${symptom}`, exact: true }).waitFor()
       await page.getByText(/нет подтверждённого соответствия опубликованному сценарию/).waitFor()
       safe((await state()).reply.resolution === 'no_match', 'Unmapped symptom never starts an unrelated published tree')
+      safe((await state()).state_version === versionBeforeProblemPicks, 'Problem/model controls add no server exchanges')
       await expect(page.getByRole('button', { name: 'Синтетическая проверка оборудования', exact: true })).toHaveCount(0)
       await expect(current(page).getByRole('button', { name: 'Синтетическое наблюдение', exact: true })).toHaveCount(0)
       await expect(page.getByRole('link', { name: 'Открыть документацию', exact: true })).toBeVisible()
       await expect(current(page).getByRole('button', { name: 'Связаться со специалистом', exact: true })).toBeEnabled()
+      await page.getByRole('button', { name: 'Начать заново', exact: true }).click()
     }
     await page.getByRole('tab', { name: 'Подбор по шагам', exact: true }).click()
-    await page.getByRole('button', { name: 'Начать заново', exact: true }).click()
     await selectDiagnosisModel(page, config.model_id)
     await page.getByRole('button', { name: 'Синтетическая проверка оборудования', exact: true }).click()
     await current(page).getByText('Синтетический вопрос диагностики', { exact: true }).waitFor()
@@ -393,7 +437,7 @@ try {
     await current(page).getByRole('button', { name: 'Синтетическое наблюдение', exact: true }).click()
     await current(page).getByText('Синтетический утверждённый результат', { exact: true }).waitFor()
     await current(page).getByRole('button', { name: 'Помогло', exact: true }).click()
-    await current(page).getByRole('button',{name:'Связаться со специалистом',exact:true}).waitFor()
+    await expect(current(page).getByRole('button',{name:'Связаться со специалистом',exact:true})).toHaveCount(1)
     safe((await state()).outcome === 'resolved', 'Explicit feedback persisted')
     const before = requests.length
     await current(page).getByRole('button', { name: 'Связаться со специалистом', exact: true }).click()

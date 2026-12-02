@@ -21,12 +21,14 @@ export async function openRequest(page) {
   if (await dialog.isVisible()) await dialog.getByRole('button', { name: 'Оформить заявку', exact: true }).click()
   else await navigate(page, 'Заявка')
 }
-export async function selectDiagnosisModel(page, id) {
+export async function selectDiagnosisModel(page, id, { chooseScenario = true } = {}) {
   const response = await page.request.get(new URL('/api/v1/equipment-models?limit=100', page.url()).href)
   expect(response.status()).toBe(200)
   const model = (await response.json()).items.find(row => row.id === id)
   expect(model).toBeTruthy()
-  await page.getByRole('main').getByRole('button', {name: model.name, exact: true}).click()
+  if (chooseScenario) await page.getByLabel('Начало диагностики', { exact: true }).getByRole('button', { name: 'Не включается', exact: true }).click()
+  await page.getByLabel('Модель для диагностики').getByRole('button', {name: model.name, exact: true}).click()
+  if (chooseScenario) await page.getByRole('button', { name: 'Выбрать опубликованный сценарий', exact: true }).click()
 }
 export async function selectCatalogModel(page, id) {
   const response = await page.request.get(new URL('/api/v1/equipment-models?limit=100', page.url()).href)
@@ -53,9 +55,29 @@ export async function commerceMode(page) {
 }
 export async function diagnosisMode(page) {
   await page.getByRole('tab', {name:'Подбор по шагам', exact:true}).click()
-  await expect(page.getByRole('heading', {name:'Какая модификация у изделия?',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading', {name:'Что случилось?',exact:true})).toBeVisible()
+  await expect(page.getByRole('heading', {name:'Какая модификация у изделия?',exact:true})).toHaveCount(0)
 }
 export async function refreshSession(page) {
   await page.reload()
   await page.getByRole('article', {name:'Актуальный ответ',exact:true}).waitFor()
+}
+
+export const commercialDraft = page => page.locator('#reqform')
+export async function fillCommercial(page, { name, email, comment }) {
+  const form = commercialDraft(page)
+  await form.getByLabel(/Название учреждения/).fill('Synthetic Institution')
+  await form.getByLabel(/Контактное лицо/).fill(name)
+  await form.getByLabel(/^Телефон/).fill('89000000001')
+  await form.getByLabel(/^E-mail/).fill(email)
+  await form.getByLabel('Комментарий', { exact: true }).fill(comment)
+}
+export async function reviewCommercial(page) {
+  const dialog = page.getByRole('dialog', { name: 'Проверка заявки перед отправкой' })
+  if (await dialog.isVisible()) return dialog
+  const form = commercialDraft(page)
+  await form.getByRole('checkbox').check()
+  await form.getByRole('button', { name: 'Отправить заявку', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  return dialog
 }
