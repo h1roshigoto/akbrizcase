@@ -11,7 +11,9 @@ import type {
   ChatMessageResult,
   UUID,
 } from '../api/types'
-import { CHAT_KEY, parseOwner, type Owner } from './storage'
+import { CHAT_KEY, CHAT_VIEW_KEY, parseChatView, parseOwner, type Owner } from './storage'
+import type { DiagnosisChoice } from './diagnosisChoice'
+import { isSupportAction } from './supportAction'
 
 type Exchange = Pick<ChatExchangeRead, 'message_id' | 'state_version' | 'reply'>
 export type ChatState = {
@@ -26,6 +28,8 @@ export type ChatState = {
   reply: ChatReply | null
   messages: Exchange[]
   next: UUID | null
+  diagnosis: DiagnosisChoice | null
+  controlMessageIds: ReadonlySet<UUID>
 }
 const initial = (): ChatState => ({
   busy: false,
@@ -39,6 +43,8 @@ const initial = (): ChatState => ({
   reply: null,
   messages: [],
   next: null,
+  diagnosis: null,
+  controlMessageIds: new Set(),
 })
 
 /** One serialized owner/controller above view mounts. Never store replies or history. */
@@ -50,19 +56,14 @@ export class ChatController {
   private initialized = false
   private refreshWhenIdle = false
   private pages = 1
-  /** Only current validated actions can transfer this controller's owner. */
-  supportContext(action: ChatReply['actions'][number]) {
+  /** Explicit specialist links may use the live owner; a server draft must be current. */
+  supportContext(action?: ChatReply['actions'][number]) {
     if (
       !this.owner ||
       !this.state.ready ||
       this.state.busy ||
       this.state.pending ||
-      !this.state.reply?.actions.includes(action) ||
-      !(
-        action.type === 'contact_specialist' ||
-        (action.type === 'open_request_form' &&
-          action.payload.kind === 'support')
-      )
+      (action && (!isSupportAction(action) || !this.state.reply?.actions.includes(action)))
     )
       return null
     return {
@@ -71,6 +72,15 @@ export class ChatController {
     }
   }
   constructor(private source: ChatSource) {}
+  chooseDiagnosis(diagnosis: DiagnosisChoice | null) {
+    if (!this.owner || !this.state.ready || this.state.busy || this.state.pending) return
+    this.storeDiagnosis(diagnosis)
+  }
+  private storeDiagnosis(diagnosis: DiagnosisChoice | null) {
+    if (!this.owner || this.state.diagnosis === diagnosis) return
+    this.set({ diagnosis })
+    this.persistView()
+  }
   snapshot = () => this.state
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -91,9 +101,26 @@ export class ChatController {
       this.set({ storageFailed: true })
     }
   }
+  private persistView() {
+    const { diagnosis, controlMessageIds } = this.state
+    try {
+      if (this.owner && (diagnosis || controlMessageIds.size)) {
+        sessionStorage.setItem(CHAT_VIEW_KEY, JSON.stringify({
+          session_id: this.owner.session_id,
+          diagnosis,
+          controlMessageIds: [...controlMessageIds],
+        }))
+      } else {
+        sessionStorage.removeItem(CHAT_VIEW_KEY)
+      }
+    } catch {
+      this.set({ storageFailed: true })
+    }
+  }
   private end(message: string) {
     this.owner = null
     this.persist()
+    this.persistView()
     this.set({
       ...initial(),
       terminal: true,
@@ -149,6 +176,12 @@ export class ChatController {
         await this.start()
         return
       }
+      try {
+        const view = parseChatView(sessionStorage.getItem(CHAT_VIEW_KEY), this.owner.session_id)
+        if (view) this.set(view)
+      } catch {
+        this.set({ storageFailed: true })
+      }
     }
     if (this.owner) await this.refresh()
   }
@@ -162,6 +195,8 @@ export class ChatController {
       ready: false,
       reply: null,
       messages: [],
+      diagnosis: null,
+      controlMessageIds: new Set(),
     })
     try {
       const created = await this.source.create(mode)
@@ -172,6 +207,7 @@ export class ChatController {
         pending: null,
       }
       this.persist()
+      this.persistView()
       this.set({
         ready: true,
         version: 0,
@@ -349,9 +385,19 @@ export class ChatController {
     const input: ChatInput = JSON.parse(owner.pending).input
     try {
       const result = await this.source.send(owner.pending, owner.session_token)
+      // Only a successful receipt for this exact control input classifies an
+      // exchange. History replies do not expose the original input.
+      if (input.type === 'select_mode' && result.reply.mode === input.mode && result.reply.resolution === 'no_match') {
+        const ids = new Set(this.state.controlMessageIds)
+        ids.add(result.message_id)
+        this.set({ controlMessageIds: ids })
+        this.persistView()
+      }
       // A replay from a prior version must never roll back a newer GET.
       if (result.state_version >= this.state.version) this.accept(result)
       owner.pending = null
+      if (result.state_version === this.state.version && input.type === 'start_diagnosis' && result.reply.mode === 'diagnose')
+        this.storeDiagnosis(null)
       this.persist()
       this.set({ pending: false })
       if (result.state_version < this.state.version) {

@@ -65,19 +65,30 @@ Containers are read-only with bounded writable mounts, cap_drop and
 no-new-privileges; full PG adds only its private runtime socket/tmpfs.
 Actual mounts, ports, networks, ownership labels and hardening are inspected.
 
-Initial bounds are intentionally retained pending actual full-rehearsal evidence:
-API/worker/probe 1 CPU, 512 MiB, 64 PIDs; PG16 1 CPU, 768 MiB, 128 PIDs;
-Nginx 0.5 CPU, 128 MiB, 32 PIDs. Sink: 0.25 CPU, 64 MiB, 32 PIDs.
-Full rehearsal overlaps three real scans with three Argon2 hash/verify operations
-in the bounded API container, runs three Uvicorn processes and linked browser
-operations, and emits sampled memory/PID readings. This is synthetic-signature
-capacity evidence only. A preliminary full run observed three API processes,
-zero OOM kills and a cgroup memory peak at the 512 MiB hard cap. This shows memory
-pressure and does not establish spare capacity; final-HEAD samples/counters are
-reported separately. Limits are not raised to mask a fixture failure.
-Large signed CVD memory/CPU requirements must be measured
-separately on the selected closed host; no runner result certifies that capacity.
-An OOM or insufficient resource envelope blocks acceptance, never skips scanning.
+| Scope | API RAM | API CPU | API PID limit |
+| --- | ---: | ---: | ---: |
+| Reduced and full `signed-cvd` | 512 MiB | 1 | 64 |
+| Full `synthetic-fixture` candidate | 768 MiB | 1 | 64 |
+
+Only the disposable full `synthetic-fixture` composition explicitly sets an
+API swap allowance of 512 MiB, matching the measured synthetic baseline.
+Worker and probe retain 1 CPU, 512 MiB and 64 PIDs each. PG16 retains 1 CPU,
+768 MiB and 128 PIDs, Nginx 0.5 CPU, 128 MiB and 32 PIDs, and the SMTP sink
+0.25 CPU, 64 MiB and 32 PIDs. The sum of steady-state service limits for
+full `synthetic-fixture` (API, worker, PG16, Nginx and SMTP sink) is
+**2240 MiB RAM and 3.75 CPU**, up from a historical sum of 1984 MiB RAM.
+These sums exclude tools, host overhead and swap.
+
+The unchanged full rehearsal overlaps three real scans with three Argon2
+hash/verify operations alongside three Uvicorn workers and runs linked browser
+checks. A historical 512 MiB run reached the RAM cap with zero OOM kills.
+The 768 MiB synthetic candidate must keep at least **20% API RAM in reserve**
+with zero cap/OOM/PID-limit/swap events and zero swap usage. The gate requires
+complete kernel swap peak and event evidence. See [resource acceptance](RELEASE-RESOURCE-001.md).
+
+The measurements cover synthetic signatures. The `signed-cvd` profile retains
+its original settings and requires separate sizing on the selected closed host.
+Target-environment and production admission remain separate decisions.
 
 PG16 max_connections stays 100, including three superuser-reserved slots.
 The original conservative PERF-001 ordinary budget is 74: API 3×8+0=24,

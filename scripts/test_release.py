@@ -26,6 +26,7 @@ from release_resource_probe import (
     ResourceProbe,
     forkserver_command,
     require_resource_bounds,
+    resource_snapshot,
     role_memory,
 )
 
@@ -223,12 +224,13 @@ class ResourceEvidenceTest(unittest.TestCase):
 
     def evidence(self):
         return {
-            "memory.max": 512 * 1024**2,
+            "memory.max": 768 * 1024**2,
             "memory.current": 300 * 1024**2,
             "memory.peak": 450 * 1024**2,
             "memory.swap.current": 0,
             "memory.swap.max": 512 * 1024**2,
             "memory.swap.peak": 0,
+            "memory.swap.events": {"high": 0, "max": 0, "fail": 0},
             "memory.events": {"max": 0, "oom": 0, "oom_kill": 0},
             "pids.max": 64,
             "pids.current": 16,
@@ -237,7 +239,7 @@ class ResourceEvidenceTest(unittest.TestCase):
             "cpu.max": (100000, 100000),
         }
 
-    def test_unchanged_envelope_and_closed_sampler_cleanup(self):
+    def test_synthetic_envelope_and_closed_sampler_cleanup(self):
         evidence = self.evidence()
         require_resource_bounds(evidence)
         with (
@@ -255,6 +257,47 @@ class ResourceEvidenceTest(unittest.TestCase):
             self.assertFalse(probe.thread.is_alive())
             self.assertGreaterEqual(result["samples"], 2)
 
+    def test_twenty_percent_headroom_boundary(self):
+        evidence = self.evidence()
+        evidence["memory.peak"] = 644_245_094
+        require_resource_bounds(evidence)
+        evidence["memory.peak"] += 1
+        with self.assertRaises(AssertionError):
+            require_resource_bounds(evidence)
+
+    def test_swap_events_are_collected_and_required(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, value in self.evidence().items():
+                if isinstance(value, dict):
+                    contents = "".join(f"{key} {count}\n" for key, count in value.items())
+                elif isinstance(value, tuple):
+                    contents = " ".join(map(str, value))
+                else:
+                    contents = str(value)
+                (root / name).write_text(contents, encoding="utf-8")
+
+            snapshot = resource_snapshot(root)
+            self.assertEqual(snapshot["memory.swap.events"], {"high": 0, "max": 0, "fail": 0})
+            require_resource_bounds(snapshot)
+
+            swap_events = root / "memory.swap.events"
+            swap_events.write_text("high 0\nmax 0\nfail 1\n", encoding="utf-8")
+            with self.assertRaises(AssertionError):
+                require_resource_bounds(resource_snapshot(root))
+
+            swap_events.write_text("high 0\nmax 0\nfail invalid\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                resource_snapshot(root)
+
+            swap_events.write_text("high 0\nmax 0\nfail 1\nfail 0\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                resource_snapshot(root)
+
+            swap_events.unlink()
+            with self.assertRaises(FileNotFoundError):
+                resource_snapshot(root)
+
     def test_pressure_oom_pid_swap_and_widened_bounds_refuse(self):
         changes = (
             {"memory.events": {"max": 1, "oom": 0, "oom_kill": 0}},
@@ -262,13 +305,21 @@ class ResourceEvidenceTest(unittest.TestCase):
             {"memory.events": {"max": 0, "oom": 0, "oom_kill": 1}},
             {"memory.events": {"max": 0, "oom": 0, "oom_kill": 0, "oom_group_kill": 1}},
             {"pids.events": {"max": 1}},
+            {"memory.max": 512 * 1024**2},
             {"memory.max": 1024 * 1024**2},
-            {"memory.peak": 512 * 1024**2},
-            {"memory.peak": 513 * 1024**2},
+            {"memory.peak": 768 * 1024**2},
+            {"memory.peak": 769 * 1024**2},
+            {"memory.swap.max": 0},
+            {"memory.swap.max": 768 * 1024**2},
             {"memory.peak": None},
             {"memory.swap.current": 4096},
             {"memory.swap.peak": 4096},
             {"memory.swap.peak": None},
+            {"memory.swap.events": {}},
+            {"memory.swap.events": {"high": 0, "max": 0}},
+            {"memory.swap.events": {"high": 1, "max": 0, "fail": 0}},
+            {"memory.swap.events": {"high": 0, "max": 1, "fail": 0}},
+            {"memory.swap.events": {"high": 0, "max": 0, "fail": 1}},
             {"pids.max": 65},
             {"pids.peak": 65},
             {"cpu.max": (200000, 100000)},
