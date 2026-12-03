@@ -1,11 +1,12 @@
 # RELEASE-RESOURCE-001 — release test composition and memory evidence
 
 Owner: Данил. [Issue #83](https://github.com/h1roshigoto/akbrizcase/issues/83).
-Base: `7a1eb784aba44c7a4cfe6444543dc7fa3a82cba7`. The Draft PR records its exact
-HEAD, measured candidate results, complete CI and independent review status.
-This document describes the correction and reproduction, not an approval.
+The historical DN-01 correction started from
+`7a1eb784aba44c7a4cfe6444543dc7fa3a82cba7`. [PR #84](https://github.com/h1roshigoto/akbrizcase/pull/84)
+records that correction and its CI. RESOURCE-BUDGET-001 below describes the
+separate 768 MiB synthetic candidate and its acceptance criteria.
 
-## Cause and smallest correction
+## Historical investigation at 512 MiB
 
 The original release fixture imports `app.main.app` at module scope. The resource
 driver imports `release_scanner` from that module and therefore initializes an
@@ -58,7 +59,21 @@ The release controller already checks both changed fixture source files against
 the exact manifest commit. The helper is executed as part of the exact-HEAD test
 driver; it is not mounted in, or copied into, application images.
 
-## Stronger acceptance evidence
+## Synthetic 768 MiB candidate and acceptance evidence
+
+RESOURCE-BUDGET-001 proposes 768 MiB RAM for API only in the controller-owned
+`full-synthetic-staging` profile with `synthetic-fixture`. The reduced and
+`signed-cvd` profiles retain their 512 MiB API configuration. The synthetic API
+retains 1 CPU, 64 PIDs and the measured 512 MiB swap allowance. The sum of
+steady-state service limits rises from 1984 to 2240 MiB RAM at 3.75 CPU
+(API, worker, PG16, Nginx and SMTP sink, excluding tools, host overhead and swap).
+
+Six earlier diagnostic runs used one image set with synthetic signatures.
+The 512 MiB control had 0.83% headroom, three 768 MiB confirmations had a
+minimum of 33.30%, and one 1024 MiB run had 50.57%. These measurements
+support selecting 768 MiB for synthetic staging. The updated guard still
+requires exact-candidate acceptance. Signed-CVD capacity and production
+sizing require separate evidence and approval.
 
 The six original concurrent tasks remain: three file pipelines (one infected,
 two safe), and three Argon2 hash/verify pairs behind `Barrier(6)` and a six-thread
@@ -69,16 +84,21 @@ within the original 60 seconds. No reduced payload, sleep, skipped check or
 retry-until-pass loop is introduced.
 
 `release_resource_probe.py` collects numeric cgroup current/peak/limits/events,
-CPU quota and PID bounds, optional swap/peak counters, and role-only RSS/PSS and
+CPU quota and PID bounds, swap peak and events, and role-only RSS/PSS and
 SwapPss. It records the roles observed near the sampled memory maximum and each
 role's independent maxima. These are non-atomic samples: independent role maxima
 must not be summed or described as a simultaneous allocation breakdown. Kernel
 `memory.peak` and event counters are authoritative for cap/OOM evidence.
 Process arguments select fixed roles internally and are never emitted.
 
-Acceptance requires a kernel memory peak strictly below the limit. It refuses
-any cap event, OOM event/kill, PID-limit event, changed memory/CPU/PID limit or
-swap use. With swap allowed, the kernel swap peak must establish zero use.
+The guard requires at least 20% RAM headroom: the kernel peak must be positive
+and at most `memory.max * 4 // 5` (644,245,094 bytes at 768 MiB). Cap, OOM,
+OOM-kill and PID-limit events must be zero. The guard checks exact RAM, CPU,
+PID and swap limits and requires zero `memory.swap.current`, zero
+`memory.swap.peak` and zero counts in `memory.swap.events`, including
+`high`, `max` and `fail`. A failed swap allocation can leave usage at zero.
+Missing required files or counters and malformed data block acceptance.
+See [Linux cgroup v2 swap accounting](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory-interface-files).
 The probe checks three workers near the sampled peak and at completion, sampler
 termination and absence of leftover scanner/parser processes. The full
 rehearsal checks cumulative API cgroup counters before replacement, after
@@ -104,9 +124,10 @@ make release-rehearsal RELEASE_REHEARSAL_ARGS='--profile full-synthetic-staging'
 ```
 
 The full run's `FULL_REHEARSAL_RUNTIME_RESOURCES` contains bounded numeric
-measurements. Repeat the complete command on another fresh namespace, then check
-the nine mandatory CI jobs on that exact HEAD. Do not reset cgroup counters,
-reuse a failed cap-saturated run as proof of margin, or retry OOM until PASS.
+measurements. Require three complete passing full runs in fresh namespaces,
+then check all nine mandatory CI jobs on that exact HEAD. Do not reset cgroup
+counters, reuse a failed cap-saturated run as proof of margin, or retry OOM
+until PASS.
 
 The Linked browser E2E job uses the official Ubuntu archive over HTTPS for
 both Azure and EC2 runner mirrors, including the provider's
@@ -133,8 +154,8 @@ Linux checkout, before the resource workload. These are not local successful str
 reproductions. #83 retains the earlier exact-source CI OOM evidence and cap-saturated
 main results; neither the individual kernel victim nor its allocation is invented.
 
-Local Docker permits 512 MiB swap in addition to its 512 MiB memory cap. A local
-zero-OOM result alone therefore proves no headroom. Later image preparation also
+In those historical local runs, Docker permitted 512 MiB swap in addition
+to its 512 MiB RAM cap. A zero-OOM result alone establishes no headroom. Later image preparation also
 encountered registry authorization networking failures, before workload execution.
 All actual candidate runs and any remaining blockers belong in the PR report;
 unexecuted or failed checks must not be reported as successful.

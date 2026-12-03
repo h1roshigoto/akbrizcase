@@ -1,6 +1,9 @@
 # Trusted real-ClamAV synthetic composition, confined to owned rehearsals.
 services:
   api:
+    mem_limit: 768m
+    # Compose counts RAM and swap together. Keep 512 MiB of swap allowance.
+    memswap_limit: 1280m
     # Only this owned fixture shares startup imports through a clean forkserver.
     command: [python, /opt/release/browser_media_server.py, --release-api, '3']
     environment:
