@@ -1,7 +1,7 @@
 # Standalone, synthetic only. No application services, ingress, SMTP or workers.
 services:
   postgres-test:
-    image: postgres:16.13-bookworm
+    image: postgres:16.16-bookworm
     environment:
       POSTGRES_DB: akbrizcase
       POSTGRES_USER: akbrizcase_owner
@@ -23,7 +23,7 @@ services:
       timeout: 2s
       retries: 30
   restore-postgres:
-    image: postgres:16.13-bookworm
+    image: postgres:16.16-bookworm
     environment:
       POSTGRES_DB: akbrizcase
       POSTGRES_USER: akbrizcase_owner
