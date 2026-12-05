@@ -1,7 +1,8 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useState, type ReactNode } from 'react'
 import { chatModels, chatScenarios, type ChatInput } from '../api/httpChat'
 import type { UUID } from '../api/types'
 import { useResource } from '../state/useResource'
+import type { DiagnosisChoice } from './diagnosisChoice'
 
 function Scenarios({
   model,
@@ -70,39 +71,28 @@ function Scenarios({
 export function DiagnosisMenu({
   disabled,
   onStart,
-  symptom,
+  choice,
+  onChoose,
+  specialist,
 }: {
-  symptom?: string | null
+  choice: DiagnosisChoice
   disabled: boolean
   onStart: (input: ChatInput) => void
+  onChoose: (choice: DiagnosisChoice) => void
+  specialist: ReactNode
 }) {
-  const [model, setModel] = useState<UUID | null>(null)
+  const { model, problem } = choice
+  const setModel = (model: UUID | null) => onChoose({ problem, model })
+  const symptom = problem === 'published' ? null : problem
   const [attempt, setAttempt] = useState(0)
-  const [selecting, setSelecting] = useState(true)
   const load = useCallback(chatModels, [attempt])
   const models = useResource(load)
   // The public scenario DTO has key/title/model only, no reviewed symptom
   // relation. Never infer that relation from a key or a similar-looking title.
-  if (symptom) return (
-    <section className="chat-panel" aria-label="Начало диагностики">
-      <h3 className="wz-q">Неисправность: {symptom}</h3>
-      <p role="status">Для этой неисправности нет подтверждённого соответствия опубликованному сценарию. Диагностика не запущена. Откройте документацию или обратитесь к специалисту через действие в ответе помощника.</p>
-      <a className="doc" href="#docs">Открыть документацию</a>
-    </section>
-  )
-  if (!selecting)
-    return (
-      <button
-        className="wz-o"
-        disabled={disabled}
-        onClick={() => setSelecting(true)}
-      >
-        Начать другой сценарий
-      </button>
-    )
   return (
     <section className="chat-panel" aria-label="Начало диагностики">
-      <h3 className="wz-q">{model ? 'Что происходит с изделием?' : 'Какая модификация у изделия?'}</h3>{symptom && <p className="wz-lead">Неисправность: {symptom}.</p>}
+      <h3 className="wz-q">{model ? (symptom ? `Неисправность: ${symptom}` : 'Выберите опубликованный сценарий') : 'Какая модификация у изделия?'}</h3>
+      {symptom && !model && <p className="wz-lead">Неисправность: {symptom}.</p>}
       {model ? <nav className="wz-path" aria-label="Сделанный выбор">Модификация <button type="button" disabled={disabled} onClick={() => setModel(null)} aria-label="Изменить модификацию">{models.data?.find(m => m.id === model)?.name}</button></nav> : <div className="wz-opts" aria-label="Модель для диагностики">
         {models.data?.map(m => <button className="wz-o" key={m.id} type="button" disabled={disabled} onClick={() => setModel(m.id)}>{m.name}</button>)}
         <button className="wz-o" type="button" disabled={disabled} onClick={() => onStart({type:'text',value:'Не знаю модификацию изделия'})}>Не знаю</button>
@@ -119,17 +109,20 @@ export function DiagnosisMenu({
       {models.status === 'success' && !models.data.length && (
         <p>Модели оборудования пока не опубликованы.</p>
       )}
-      {model && (
+      {model && symptom && <>
+        <p role="status">Для этой неисправности нет подтверждённого соответствия опубликованному сценарию. Диагностика не запущена.</p>
+        <a className="doc" href="#docs">Открыть документацию</a>
+        <button className="wz-o" type="button" disabled={disabled} onClick={() => onChoose({ problem: 'published', model })}>Выбрать опубликованный сценарий</button>
+      </>}
+      {model && !symptom && (
         <Scenarios
           key={model}
           model={model}
           disabled={disabled}
-          onStart={(input) => {
-            onStart(input)
-            setSelecting(false)
-          }}
+          onStart={onStart}
         />
       )}
+      {specialist}
     </section>
   )
 }

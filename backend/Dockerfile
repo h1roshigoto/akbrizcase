@@ -48,7 +48,7 @@ FROM runtime AS final
 
 # One-shot synthetic drill. Independent build graph avoids copying each large
 # application layer through Docker VFS on small disposable runners.
-FROM postgres:16.13-bookworm AS pg16tools
+FROM postgres:16.16-bookworm AS pg16tools
 FROM python:3.12.14-slim-bookworm AS backup
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_PYTHON_DOWNLOADS=never \
     UV_NO_CACHE=1 PATH="/app/.venv/bin:$PATH"

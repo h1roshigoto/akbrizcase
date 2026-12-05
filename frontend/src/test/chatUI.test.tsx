@@ -1,12 +1,13 @@
 import { policyFixture } from './privacyFixture'
 import { StrictMode } from 'react'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CatalogPage } from '../pages/CatalogPage'
 import { fixtureCatalog } from '../api/fixtureCatalog'
 import { fixtures } from '../api/fixtures'
 import { ChatController } from '../chat/controller'
+import { CHAT_KEY, CHAT_VIEW_KEY } from '../chat/storage'
 import { ChatPage } from '../chat/ChatPage'
 import { ReplyView } from '../chat/ReplyView'
 import { useSelection, SELECTION_KEY } from '../state/selection'
@@ -104,12 +105,16 @@ it('uses real model/scenario selection and only server buttons for transitions a
           ],
         }),
       )
+    if (input.type === 'select_mode') return result(4, reply('knowledge'))
     return result(3, reply('diagnose', { resolution: 'completed' }))
   })
   mount(api)
   const user = userEvent.setup()
   await screen.findByRole('article', { name: 'Актуальный ответ' })
+  expect(screen.queryByRole('heading', { name: 'Какая модификация у изделия?' })).toBeNull()
+  await user.click(screen.getByRole('button', {name:'Не включается'}))
   await user.click(await screen.findByRole('button', {name:fixtures.models.items[0]!.name}))
+  await user.click(screen.getByRole('button', {name:'Выбрать опубликованный сценарий'}))
   await user.click(
     await screen.findByRole('button', { name: 'Проверка модели' }),
   )
@@ -128,9 +133,10 @@ it('uses real model/scenario selection and only server buttons for transitions a
   ])
   expect(api.create).toHaveBeenCalledTimes(1)
   expect(screen.queryByRole('button', { name: 'Наблюдение' })).toBeNull()
-  expect(
-    screen.getByRole('button', { name: 'Начать другой сценарий' }),
-  ).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Начать заново' }))
+  await screen.findByRole('heading', { name: 'Что случилось?' })
+  expect(JSON.parse(api.send.mock.calls.at(-1)![0]).input).toEqual({ type:'select_mode', mode:'knowledge' })
+  expect(screen.queryByRole('heading', { name: 'Какая модификация у изделия?' })).toBeNull()
 })
 it('shows empty scenario state and resets the menu when the model changes', async () => {
   vi.stubGlobal(
@@ -143,7 +149,9 @@ it('shows empty scenario state and resets the menu when the model changes', asyn
   )
   const { api } = mount()
   const user = userEvent.setup()
+  await user.click(await screen.findByRole('button', {name:'Не включается'}))
   await user.click(await screen.findByRole('button', {name:fixtures.models.items[0]!.name}))
+  await user.click(screen.getByRole('button', {name:'Выбрать опубликованный сценарий'}))
   await screen.findByText(
     /Для этой модели нет доступных опубликованных сценариев/,
   )
@@ -228,6 +236,42 @@ it('does not create an unsafe or mismatched document link', () => {
   )
   expect(screen.queryByRole('link', {name: source.title})).toBeNull()
 })
+it('offers one specialist action in startup and each actual reply without treating mode acknowledgements as replies', async () => {
+  const api = transport()
+  const noMatch = reply('knowledge', { text:'Identical backend projection' })
+  api.send
+    .mockResolvedValueOnce(result(1, noMatch))
+    .mockResolvedValueOnce(result(2, noMatch))
+    .mockResolvedValueOnce(result(3, { ...noMatch, actions: [
+      { type:'contact_specialist', payload:{kind:'support'} },
+      { type:'open_request_form', payload:{kind:'support', items:[], comment_draft:'Preserved server draft'} },
+    ] }))
+  const onSupport = vi.fn()
+  mount(api, { onSupport })
+  const button = { name:'Связаться со специалистом', exact:true }
+  const initial = await screen.findByRole('article', {name:'Актуальный ответ'})
+  expect(within(initial).getAllByRole('button', button)).toHaveLength(1)
+  await userEvent.click(within(initial).getByRole('button', button))
+  expect(onSupport).toHaveBeenLastCalledWith(null, expect.objectContaining({ session_id:id(1) }))
+  expect(api.create).toHaveBeenCalledTimes(1)
+  expect(api.send).not.toHaveBeenCalled()
+  for (const value of ['First real question', 'Second real question']) {
+    fireEvent.change(screen.getByLabelText('Сообщение'), {target:{value}})
+    await userEvent.click(screen.getByRole('button', {name:'Отправить'}))
+    await waitFor(() => expect((screen.getByLabelText('Сообщение') as HTMLInputElement).value).toBe(''))
+  }
+  expect(screen.getAllByText('Identical backend projection')).toHaveLength(2)
+  for (const article of await screen.findAllByRole('article', {name:/Актуальный ответ|Ответ из истории/}))
+    expect(within(article).getAllByRole('button', button)).toHaveLength(1)
+  await userEvent.click(within(screen.getByRole('article', {name:'Актуальный ответ'})).getByRole('button', button))
+  expect(onSupport).toHaveBeenLastCalledWith('Preserved server draft', expect.objectContaining({ session_id:id(1) }))
+  expect(api.send).toHaveBeenCalledTimes(3)
+  expect(Object.keys(JSON.parse(sessionStorage.getItem(CHAT_KEY)!)).sort())
+    .toEqual(['expires_at', 'pending', 'session_id', 'session_token'])
+  expect(JSON.parse(sessionStorage.getItem(CHAT_VIEW_KEY)!)).toEqual({
+    session_id: id(1), diagnosis: null, controlMessageIds: [id(101)],
+  })
+})
 it.each(['contact_specialist', 'open_request_form'] as const)(
   'handles %s support honestly without orders',
   async (type) => {
@@ -249,12 +293,8 @@ it.each(['contact_specialist', 'open_request_form'] as const)(
     const onSupport = vi.fn()
     mount(api, { onSupport })
     await userEvent.click(
-      await screen.findByRole('button', {
-        name:
-          type === 'contact_specialist'
-            ? 'Связаться со специалистом'
-            : 'Обращение в поддержку',
-      }),
+      within(await screen.findByRole('article', {name:'Актуальный ответ'}))
+        .getByRole('button', {name:'Связаться со специалистом'}),
     )
     expect(onSupport).toHaveBeenCalledTimes(1)
     expect(onSupport.mock.calls[0]![1]).toMatchObject({ session_id: id(1) })
@@ -481,7 +521,7 @@ it('synchronizes catalog, chat and commercial form on browser Back/Forward and h
   )
   await screen.findByRole('heading', { name: 'Заявка' })
   expect(window.location.hash).toBe('#request')
-  fireEvent.change(screen.getByLabelText(/Контактное имя/), {
+  fireEvent.change(screen.getByLabelText(/Контактное лицо/), {
     target: { value: 'SYNTHETIC NAVIGATION' },
   })
   const checkView = async (hash: string, title: string) => {
@@ -501,7 +541,7 @@ it('synchronizes catalog, chat and commercial form on browser Back/Forward and h
   act(() => window.history.forward())
   await checkView('#request', 'Заявка')
   expect(
-    (screen.getByLabelText(/Контактное имя/) as HTMLInputElement).value,
+    (screen.getByLabelText(/Контактное лицо/) as HTMLInputElement).value,
   ).toBe('SYNTHETIC NAVIGATION')
   await user.click(screen.getByRole('link', { name: 'Запчасти' }))
   await checkView('#catalog', 'Запчасти')

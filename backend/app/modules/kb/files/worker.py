@@ -200,8 +200,9 @@ def main() -> None:
     task, descriptor, cpu, memory = sys.argv[1:5]
     pdf_task = task in {"pdf", "pdf-info", "pdf-text"}
     if pdf_task:
-        # Load PDF dependencies before the pathname-denying filter.
-        from pypdf import PdfReader, _cmap, _text_extraction  # noqa: F401
+        # PdfReader also imports filters lazily during initialization.
+        # Preload before the pathname-denying filter.
+        from pypdf import PdfReader, _cmap, _text_extraction, filters  # noqa: F401
 
     if task in {"image", "image-check"}:
         # EXIF uses Pillow's TIFF metadata reader even for JPEG. Preload it
