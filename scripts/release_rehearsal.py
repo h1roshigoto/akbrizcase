@@ -119,8 +119,8 @@ def build(root: Path) -> tuple[dict, dict]:
             timeout=1200,
         )
     print("REHEARSAL_RESOLVE_POSTGRES", flush=True)
-    run(["docker", "pull", "postgres:16.13-bookworm"], timeout=180)
-    pg = json.loads(run(["docker", "image", "inspect", "postgres:16.13-bookworm"]))[0][
+    run(["docker", "pull", "postgres:16.16-bookworm"], timeout=180)
+    pg = json.loads(run(["docker", "image", "inspect", "postgres:16.16-bookworm"]))[0][
         "RepoDigests"
     ][0]
     first = {

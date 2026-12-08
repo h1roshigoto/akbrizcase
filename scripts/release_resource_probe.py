@@ -27,24 +27,24 @@ def resource_snapshot(root=Path("/sys/fs/cgroup")):
             result[name] = int(value) if value != "max" else value
         except FileNotFoundError:
             result[name] = None
-    for name in ("memory.events", "pids.events"):
-        result[name] = {
-            k: int(v)
-            for k, v in (
-                line.split() for line in (root / name).read_text().splitlines()
-            )
-        }
+    for name in ("memory.events", "memory.swap.events", "pids.events"):
+        entries = [line.split() for line in (root / name).read_text().splitlines()]
+        counters = {key: int(count) for key, count in entries}
+        if len(counters) != len(entries):
+            raise ValueError(f"duplicate {name} counter")
+        result[name] = counters
     result["cpu.max"] = tuple(int(n) for n in (root / "cpu.max").read_text().split())
     return result
 
 
 def require_resource_bounds(value):
     # Unsupported/malformed evidence cannot silently certify this Linux gate.
-    assert value["memory.max"] == 512 * 1024**2
+    assert value["memory.max"] == 768 * 1024**2
+    assert value["memory.swap.max"] == 512 * 1024**2
     assert value["pids.max"] == 64
     quota, period = value["cpu.max"]
     assert quota == period and period > 0
-    assert 0 < value["memory.peak"] < value["memory.max"]
+    assert 0 < value["memory.peak"] <= value["memory.max"] * 4 // 5
     assert value["memory.events"]["max"] == 0
     for key in ("oom", "oom_kill", "oom_group_kill"):
         assert value["memory.events"].get(key, 0) == 0
@@ -52,12 +52,11 @@ def require_resource_bounds(value):
     assert 0 < value["pids.current"] <= value["pids.max"]
     if value["pids.peak"] is not None:
         assert value["pids.peak"] <= value["pids.max"]
-    if value["memory.swap.max"] == 0:
-        assert value["memory.swap.current"] in (None, 0)
-        assert value.get("memory.swap.peak") in (None, 0)
-    else:
-        assert value["memory.swap.current"] == 0
-        assert value["memory.swap.peak"] == 0
+    assert value["memory.swap.current"] == 0
+    assert value["memory.swap.peak"] == 0
+    swap_events = value["memory.swap.events"]
+    assert {"high", "max", "fail"} <= swap_events.keys()
+    assert all(count == 0 for count in swap_events.values())
 
 
 def forkserver_command(args):

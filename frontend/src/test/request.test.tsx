@@ -18,6 +18,7 @@ import { httpOrders, type OrdersSource } from '../api/httpOrders'
 import { RequestPage } from '../pages/RequestPage'
 import { CatalogPage } from '../pages/CatalogPage'
 import { PENDING_KEY, Submission } from '../state/submission'
+import { validEmail } from '../state/requestForm'
 import { SELECTION_KEY, useSelection } from '../state/selection'
 import App from '../App'
 
@@ -78,21 +79,83 @@ const send = () =>
 const accept = () => screen.getByRole('checkbox', { name: /Я прочитал/ })
 const confirm = () =>
   screen.getByRole('checkbox', { name: /Подтверждаю показанные/ })
-async function fill() {
-  await waitFor(() =>
-    expect((send() as HTMLButtonElement).disabled).toBe(false),
-  )
-  fireEvent.change(screen.getByLabelText(/Контактное имя/), {
-    target: { value: '  Synthetic Buyer  ' },
-  })
-  fireEvent.change(screen.getByLabelText('Email'), {
-    target: { value: 'buyer@example.invalid' },
-  })
-  fireEvent.change(screen.getByLabelText(/Комментарий|Описание проблемы/), {
+const nameField = () => screen.getByLabelText(/Контактное имя|Контактное лицо/)
+const emailField = () => screen.getByLabelText(/^Email$|^E-mail/)
+const reviewAction = () => screen.getByRole('button', { name: 'Отправить заявку' })
+function prepareCommercial() {
+  if (!screen.queryByRole('heading', { name: 'Данные учреждения' })) return
+  fireEvent.change(screen.getByLabelText(/Название учреждения/), { target: { value: 'Synthetic facility' } })
+  fireEvent.change(screen.getByLabelText(/^Телефон/), { target: { value: '89000000001' } })
+  const checkbox = screen.getByRole('checkbox', { name: /Согласен на обработку/ }) as HTMLInputElement
+  if (!checkbox.checked) fireEvent.click(checkbox)
+}
+function enterReview() {
+  if (screen.queryByRole('dialog')) return
+  fireEvent.click(reviewAction())
+}
+async function fillFields() {
+  fireEvent.change(nameField(), { target: { value: '  Synthetic Buyer  ' } })
+  fireEvent.change(emailField(), { target: { value: 'buyer@example.invalid' } })
+  fireEvent.change(screen.getByLabelText(/^(Комментарий|Описание проблемы)/), {
     target: { value: '  exact\ncomment  ' },
   })
+  prepareCommercial()
 }
+async function fill() {
+  await fillFields()
+  if (screen.queryByRole('button', { name: 'Отправить заявку' })) enterReview()
+  await waitFor(() => expect((send() as HTMLButtonElement).disabled).toBe(false))
+}
+const exactComment = '  exact\ncomment  '
+it('keeps the fixed prefix, rejects excessive digits and blocks incomplete Russian numbers', async () => {
+  saved()
+  const api = orders()
+  render(<Harness api={api} />)
+  await fillFields()
+  const phone = screen.getByLabelText(/^Телефон/) as HTMLInputElement
+  await userEvent.clear(phone)
+  expect(phone.value).toBe('+7')
+  expect(phone.autocomplete).toBe('tel')
+  expect(phone.inputMode).toBe('tel')
+  fireEvent.change(phone, { target: {value:'+7999'} })
+  expect(phone.value).toBe('+7 (999) ')
+  fireEvent.change(phone, { target: {value:'+799912345678'} })
+  expect(phone.value).toBe('+7 (999) ')
+  fireEvent.click(reviewAction())
+  expect(screen.getByText('Введите десять цифр после +7.')).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(api.submit).not.toHaveBeenCalled()
+})
+
+it('normalizes the live name without changing remaining case and shows an accessible email format error only as applicable', async () => {
+  saved()
+  const api = orders()
+  render(<Harness api={api} />)
+  await fillFields()
+  fireEvent.change(nameField(), { target: {value: "  ёлкин john o'neill mcDONALD  "} })
+  expect((nameField() as HTMLInputElement).value).toBe("  Ёлкин John O'neill McDONALD  ")
+  const email = emailField()
+  fireEvent.change(email, { target: {value:'user@-host.example'} })
+  fireEvent.blur(email)
+  const error = 'Введите корректный адрес электронной почты'
+  expect(email.getAttribute('aria-invalid')).toBe('true')
+  expect(document.getElementById(email.getAttribute('aria-describedby')!)?.textContent).toBe(error)
+  expect(screen.getByRole('alert').textContent).toBe(error)
+  fireEvent.change(email, { target: {value:'x.name+orders@пример.рф'} })
+  expect(email.getAttribute('aria-invalid')).toBe('false')
+  expect(screen.queryByText(error)).toBeNull()
+  expect(screen.getByText('Не удалось проверить существование адреса')).toBeTruthy()
+  expect(api.submit).not.toHaveBeenCalled()
+})
+
+it('allows backend-compatible address syntax and rejects internal comments or non-domain input', () => {
+  for (const address of ['user@example.com', 'x.name+orders@example.com', '"x..y"(tag)@example.com',
+    '(outer(inner))x@example.com', 'x@−host.example', 'user@a。b.com']) expect(validEmail(address), address).toBe(true)
+  for (const address of ['x(comment)y@example.com', 'x..y@example.com', 'x@пример.рф:81',
+    'user@-host.example', 'почта@example.com']) expect(validEmail(address), address).toBe(false)
+})
 async function approve() {
+  await waitFor(() => expect((accept() as HTMLInputElement).disabled).toBe(false))
   fireEvent.click(accept())
   fireEvent.click(confirm())
   fireEvent.click(send())
@@ -108,7 +171,7 @@ it('requires a meaningful support comment, resets confirmation and sends exact s
   const api = orders()
   render(<Harness api={api} support={{ draft: null, owner: null }} />)
   await fill()
-  fireEvent.change(screen.getByLabelText(/Комментарий|Описание проблемы/), {
+  fireEvent.change(screen.getByLabelText(/^(Комментарий|Описание проблемы)/), {
     target: { value: '   ' },
   })
   fireEvent.click(accept())
@@ -120,7 +183,7 @@ it('requires a meaningful support comment, resets confirmation and sends exact s
   expect(api.submit).not.toHaveBeenCalled()
   expect(screen.getByText(/Опишите проблему:/)).toBeTruthy()
   const exact = '  <img src=x onerror=alert(1)>\nSYNTHETIC-036 edited  '
-  fireEvent.change(screen.getByLabelText(/Комментарий|Описание проблемы/), {
+  fireEvent.change(screen.getByLabelText(/^(Комментарий|Описание проблемы)/), {
     target: { value: exact },
   })
   expect((approval as HTMLInputElement).checked).toBe(false)
@@ -234,7 +297,7 @@ it('keeps support edits after 410 and requires explicit site review with new sec
       ) as HTMLTextAreaElement
     ).value,
   ).toBe('  exact\ncomment  ')
-  expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe(
+  expect((emailField() as HTMLInputElement).value).toBe(
     'buyer@example.invalid',
   )
   expect(api.submit).toHaveBeenCalledTimes(1)
@@ -279,8 +342,9 @@ it.each([
     source: 'site',
     confirmed: true,
     consent: { version: consent.version, accepted: true },
-    contact: { name: '  Synthetic Buyer  ', email: 'buyer@example.invalid' },
-    comment: '  exact\ncomment  ',
+    contact: { name: '  Synthetic Buyer  ', email: 'buyer@example.invalid', phone: '+79000000001' },
+    organization_name: 'Synthetic facility',
+    comment: exactComment,
   })
   expect(body.items).toEqual(
     items.map((item) => ({
@@ -296,10 +360,70 @@ it.each([
     'contact',
     'items',
     'kind',
+    'organization_name',
     'source',
   ])
   expect(screen.queryByLabelText('Email')).toBeNull()
   expect(screen.queryByText('buyer@example.invalid')).toBeNull()
+})
+it.each([
+  { field: 'phone', value: '+44 1632 960123' },
+  { field: 'phone', value: '+44 1632 960123  ' },
+  { field: 'email', value: 'buyer@example.invalid' },
+] as const)('submits a service with only $field and preserves the exact contact', async ({ field, value }) => {
+  saved([service])
+  const api = orders()
+  render(<Harness api={api} />)
+  fireEvent.change(nameField(), { target: { value: 'Synthetic Buyer' } })
+  const phone = screen.getByLabelText(/^Телефон/)
+  fireEvent.change(field === 'phone' ? phone : emailField(), { target: { value } })
+  fireEvent.click(screen.getByRole('checkbox', { name: /Согласен на обработку/ }))
+  await waitFor(() => expect((screen.getByLabelText(/^Адрес доставки/) as HTMLInputElement).disabled).toBe(true))
+  enterReview()
+  await approve()
+  await screen.findByRole('heading', { name: `Заявка №${fixtures.receipt.number}` })
+  const body = JSON.parse(vi.mocked(api.submit).mock.calls[0]![0])
+  expect(body.contact).toEqual({ name: 'Synthetic Buyer', [field]: value })
+  expect(body).not.toHaveProperty('organization_name')
+  expect(body).not.toHaveProperty('comment')
+})
+it('includes the final shipping address in the exact comment shown before confirmation', async () => {
+  saved([product])
+  const api = orders()
+  render(<Harness api={api} />)
+  await fillFields()
+  const address = screen.getByLabelText(/^Адрес доставки/) as HTMLInputElement
+  await waitFor(() => expect(address.disabled).toBe(false))
+  fireEvent.change(address, { target: { value: 'москва, улица ленина, дом' } })
+  expect(address.value).toBe('г. Москва, ул. Ленина, дом')
+  const comment = screen.getByLabelText(/^Комментарий/) as HTMLTextAreaElement
+  expect(comment.value).toBe(exactComment)
+  enterReview()
+  const exact = `${exactComment}\nАдрес доставки учреждения: г. Москва, ул. Ленина, д.`
+  const review = screen.getByRole('dialog')
+  expect(review.querySelector('[aria-label="Данные для отправки"] .consent-text')?.textContent).toBe(exact)
+  expect(comment.value).toBe(exactComment)
+  await approve()
+  expect(JSON.parse(vi.mocked(api.submit).mock.calls[0]![0]).comment).toBe(exact)
+})
+it('shows missing initial consent and validates a shipping city in the review', async () => {
+  saved([product])
+  const api = orders()
+  render(<Harness api={api} />)
+  await fillFields()
+  const consentCheck = screen.getByRole('checkbox', { name: /Согласен на обработку/ })
+  fireEvent.click(consentCheck)
+  enterReview()
+  expect(screen.getByText('Подтвердите согласие на обработку персональных данных.').getAttribute('role')).toBe('alert')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(consentCheck)
+  const city = await screen.findByRole('combobox', { name: 'Город получателя' })
+  fireEvent.change(city, { target: { value: ' ' } })
+  enterReview()
+  const dialog = screen.getByRole('dialog')
+  expect(within(dialog).getByText('Введите от 1 до 200 символов или оставьте поле пустым.')).toBeTruthy()
+  await approve()
+  expect(api.submit).not.toHaveBeenCalled()
 })
 it('requires both explicit consent and confirmation, preserving inputs on validation', async () => {
   saved()
@@ -313,10 +437,14 @@ it('requires both explicit consent and confirmation, preserving inputs on valida
   fireEvent.click(accept())
   fireEvent.click(send())
   expect(api.submit).not.toHaveBeenCalled()
-  fireEvent.change(screen.getByLabelText('Email'), { target: { value: '' } })
-  fireEvent.click(confirm())
-  fireEvent.click(send())
-  expect(screen.getByText('Укажите email или телефон.')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Вернуться к форме' }))
+  fireEvent.change(emailField(), { target: { value: '' } })
+  const phone = screen.getByLabelText(/^Телефон/)
+  fireEvent.change(phone, { target: { value: '' } })
+  fireEvent.click(reviewAction())
+  expect(phone.getAttribute('aria-invalid')).toBe('true')
+  expect(screen.getByText('Укажите email или телефон.').getAttribute('role')).toBe('alert')
+  expect(screen.queryByRole('dialog')).toBeNull()
   expect(api.submit).not.toHaveBeenCalled()
 })
 it('reconciles stale revisions only after explicit acceptance', async () => {
@@ -332,10 +460,13 @@ it('reconciles stale revisions only after explicit acceptance', async () => {
   }
   render(<Harness api={api} catalog={catalog} />)
   await screen.findByText(/Позиция изменилась:/)
+  await fillFields()
+  enterReview()
   expect((send() as HTMLButtonElement).disabled).toBe(true)
   expect(JSON.parse(sessionStorage.getItem(SELECTION_KEY)!)[0].revision).toBe(
     product.revision,
   )
+  fireEvent.click(screen.getByRole('button', { name: 'Вернуться к форме' }))
   fireEvent.click(screen.getByRole('button', { name: /Принять обновление/ }))
   await fill()
   await approve()
@@ -351,6 +482,8 @@ it('blocks unavailable positions and distinguishes backend outages', async () =>
   }
   render(<Harness api={api} catalog={catalog} />)
   await screen.findByText(/Её нельзя отправить/)
+  await fillFields()
+  enterReview()
   expect((send() as HTMLButtonElement).disabled).toBe(true)
   expect(api.submit).not.toHaveBeenCalled()
 })
@@ -364,6 +497,8 @@ it.each(['catalog', 'consent'])(
       vi.mocked(api.getConsent).mockRejectedValueOnce(new Error('down'))
     else catalog.getItem.mockRejectedValueOnce(new Error('down'))
     render(<Harness api={api} catalog={catalog} />)
+    await fillFields()
+    enterReview()
     await screen.findByText(
       resource === 'consent'
         ? /Не удалось загрузить согласие/
@@ -426,7 +561,7 @@ it.each(['catalog_changed', 'consent_changed', 'validation'] as const)(
     expect((accept() as HTMLInputElement).checked).toBe(false)
     expect((confirm() as HTMLInputElement).checked).toBe(false)
     expect(
-      (screen.getByLabelText(/Контактное имя/) as HTMLInputElement).value,
+      (nameField() as HTMLInputElement).value,
     ).toBe('  Synthetic Buyer  ')
     if (reason === 'consent_changed')
       await screen.findByText('Changed plain text <script>literal</script>')
@@ -469,7 +604,7 @@ it('locks inputs and double clicks, retries original request after uncertain fai
     fireEvent.click(send())
   })
   await screen.findByRole('button', { name: 'Повторить отправку' })
-  expect(screen.getByLabelText('Email').matches(':disabled')).toBe(true)
+  expect(emailField().matches(':disabled')).toBe(true)
   fireEvent.click(screen.getByRole('button', { name: 'Повторить отправку' }))
   await screen.findByRole('heading', { name: /Заявка №/ })
   expect(vi.mocked(api.submit).mock.calls[0]).toEqual(
@@ -502,24 +637,43 @@ it.each([200, 201] as const)(
     expect(confirmation.getByText('new')).toBeTruthy()
   },
 )
-it('blocks >50 selections without dropping positions', async () => {
-  const rows = Array.from({ length: 51 }, (_, i) => ({
+it.each([
+  { count: 0, qty: 1, allowed: false },
+  { count: 1, qty: 1, allowed: true },
+  { count: 50, qty: 999, allowed: true },
+  { count: 51, qty: 1, allowed: false },
+])('enforces selection limits for $count positions at quantity $qty without the removed notice', async ({ count, qty, allowed }) => {
+  const rows = Array.from({ length: count }, (_, i) => ({
     item_id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
-    qty: 1,
-    revision: 1,
+    qty,
+    revision: product.revision,
   }))
   sessionStorage.setItem(SELECTION_KEY, JSON.stringify(rows))
   const api = orders()
   render(
     <Harness
       api={api}
-      catalog={{ ...source, getItem: vi.fn().mockResolvedValue(product) }}
+      catalog={{ ...source, getItem: vi.fn(async (id) => ({ ...product, id })) }}
     />,
   )
-  await screen.findByText(/Для заявки нужно от 1 до 50/)
-  expect((send() as HTMLButtonElement).disabled).toBe(true)
-  expect(JSON.parse(sessionStorage.getItem(SELECTION_KEY)!)).toHaveLength(51)
-  expect(api.submit).not.toHaveBeenCalled()
+  expect(screen.queryByText(/Для заявки нужно от 1 до 50/)).toBeNull()
+  await fillFields()
+  enterReview()
+  await waitFor(() => expect((accept() as HTMLInputElement).disabled).toBe(false))
+  expect(screen.queryByText(/Для заявки нужно от 1 до 50/)).toBeNull()
+  expect(JSON.parse(sessionStorage.getItem(SELECTION_KEY)!)).toEqual(rows)
+  if (allowed) {
+    await waitFor(() => expect((send() as HTMLButtonElement).disabled).toBe(false))
+    await approve()
+    await screen.findByRole('heading', { name: `Заявка №${fixtures.receipt.number}` })
+    expect(JSON.parse(vi.mocked(api.submit).mock.calls[0]![0]).items).toEqual(
+      rows.map(({ revision, ...row }) => ({ ...row, expected_revision: revision })),
+    )
+  } else {
+    expect((send() as HTMLButtonElement).disabled).toBe(true)
+    await approve()
+    expect(api.submit).not.toHaveBeenCalled()
+  }
 })
 it('shows unknown prices and known zero without inventing a shipping cost', async () => {
   const free = { ...product, price: '0.00' as const }
@@ -553,7 +707,7 @@ it('retains form and selected values across catalog navigation while pending', a
   fireEvent.click(screen.getByRole('link', { name: 'Запчасти' }))
   fireEvent.click(screen.getByRole('link', { name: 'Заявка' }))
   expect(
-    (screen.getByLabelText(/Контактное имя/) as HTMLInputElement).value,
+    (nameField() as HTMLInputElement).value,
   ).toBe('  Synthetic Buyer  ')
   expect(api.submit).toHaveBeenCalledTimes(1)
 })
@@ -563,7 +717,7 @@ it('explains ambiguous reload and never starts another request', async () => {
   const api = orders()
   render(<Harness api={api} />)
   await screen.findByText(/Исход предыдущей отправки неизвестен/)
-  expect((send() as HTMLButtonElement).disabled).toBe(true)
+  expect((reviewAction() as HTMLButtonElement).disabled).toBe(true)
   expect(api.submit).not.toHaveBeenCalled()
 })
 it('connects App catalog → form → real same-origin consent and POST adapters', async () => {
@@ -667,11 +821,12 @@ it.each([false, true])(
           : {})}
       />,
     )
+    if (!support) { await fillFields(); enterReview() }
     await screen.findByText(/Политика недоступна или документы изменились/)
-    fireEvent.change(screen.getByLabelText(/Контактное имя/), {
+    fireEvent.change(nameField(), {
       target: { value: 'Synthetic retained' },
     })
-    fireEvent.change(screen.getByLabelText('Email'), {
+    fireEvent.change(emailField(), {
       target: { value: 'retained@example.invalid' },
     })
     expect((send() as HTMLButtonElement).disabled).toBe(true)
@@ -728,6 +883,7 @@ it.each([false, true])(
           : {})}
       />,
     )
+    if (!support) { await fillFields(); enterReview() }
     await screen.findByText(/Политика недоступна или документы изменились/)
     expect((send() as HTMLButtonElement).disabled).toBe(true)
     expect(api.submit).not.toHaveBeenCalled()
@@ -759,9 +915,16 @@ it.each([false, true])(
       />,
     )
     await fill()
-    fireEvent.click(accept())
-    fireEvent.click(screen.getByRole('checkbox', { name: /Подтверждаю/ }))
-    fireEvent.click(send())
+    const user = userEvent.setup()
+    const approveForActiveForm = async () => {
+      const confirmation = screen.getByRole('checkbox', { name: /Подтверждаю/ })
+      await user.click(accept())
+      expect((accept() as HTMLInputElement).checked).toBe(true)
+      await user.click(confirmation)
+      expect((confirmation as HTMLInputElement).checked).toBe(true)
+      await user.click(send())
+    }
+    await approveForActiveForm()
     await screen.findByRole('button', { name: 'Пересмотреть заявку' })
     expect(api.submit).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Пересмотреть заявку' }))
@@ -782,24 +945,22 @@ it.each([false, true])(
         }) as HTMLInputElement
       ).checked,
     ).toBe(false)
-    expect((screen.getByLabelText('Email') as HTMLInputElement).value).toBe(
+    expect((emailField() as HTMLInputElement).value).toBe(
       'buyer@example.invalid',
     )
     expect(
       (
         screen.getByLabelText(
-          /Комментарий|Описание проблемы/,
+          /^(Комментарий|Описание проблемы)/,
         ) as HTMLTextAreaElement
       ).value,
     ).toBe('  exact\ncomment  ')
     expect(api.submit).toHaveBeenCalledTimes(1)
-    fireEvent.click(accept())
-    fireEvent.click(screen.getByRole('checkbox', { name: /Подтверждаю/ }))
-    fireEvent.click(send())
+    await approveForActiveForm()
     await screen.findByRole('heading', { name: /Заявка №/ })
     const submitted = JSON.parse(vi.mocked(api.submit).mock.calls[1]![0])
     expect(submitted.consent.version).toBe('next-approved')
-    expect(submitted.comment).toBe('  exact\ncomment  ')
+    expect(submitted.comment).toBe(exactComment)
   },
 )
 
@@ -821,6 +982,7 @@ it.each([false, true])(
           : {})}
       />,
     )
+    if (!support) { await fillFields(); enterReview() }
     await screen.findByText(/Приём новых обращений закрыт/)
     expect((send() as HTMLButtonElement).disabled).toBe(true)
     expect((accept() as HTMLInputElement).disabled).toBe(true)
