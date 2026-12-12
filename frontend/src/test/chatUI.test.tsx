@@ -12,7 +12,7 @@ import { ChatPage } from '../chat/ChatPage'
 import { ReplyView } from '../chat/ReplyView'
 import { useSelection, SELECTION_KEY } from '../state/selection'
 import { ChatError } from '../api/httpChat'
-import { id, page, reply, result, source, transport } from './chatFixtures'
+import { deferred, id, page, reply, result, source, transport } from './chatFixtures'
 
 const synthetic = '<img src=x onerror="window.chatInjected=true">'
 afterEach(() => {
@@ -581,4 +581,50 @@ it('preserves the query after 429 and sends only after explicit retry', async ()
   await screen.findByText('Accepted query')
   expect(api.send).toHaveBeenCalledTimes(2)
   await waitFor(() => expect((query as HTMLTextAreaElement).value).toBe(''))
+})
+
+it('displays user messages in order above assistant replies without persisting input text in sessionStorage', async () => {
+  const api = transport()
+  api.create.mockResolvedValue({
+    ...(await api.create('knowledge')),
+    reply: reply('knowledge'),
+  })
+  const firstPending = deferred<ReturnType<typeof result>>()
+  const secondPending = deferred<ReturnType<typeof result>>()
+  api.send
+    .mockReturnValueOnce(firstPending.promise)
+    .mockReturnValueOnce(secondPending.promise)
+  mount(api)
+  const query = await screen.findByLabelText('Сообщение')
+  fireEvent.change(query, { target: { value: `Первый вопрос ${synthetic}` } })
+  await userEvent.click(screen.getByRole('button', { name: 'Отправить' }))
+  expect(screen.getByText('Поиск по документам')).toBeTruthy()
+  const inflight = await screen.findByLabelText('Отправляемое сообщение')
+  expect(inflight.textContent).toBe(`Первый вопрос ${synthetic}`)
+  expect(inflight.querySelector('[onerror]')).toBeNull()
+
+  firstPending.resolve(result(1, reply('knowledge', { text: 'Первый ответ помощника' })))
+  await screen.findByText('Первый ответ помощника')
+  expect(screen.queryByLabelText('Отправляемое сообщение')).toBeNull()
+
+  fireEvent.change(query, { target: { value: 'Второй вопрос' } })
+  await userEvent.click(screen.getByRole('button', { name: 'Отправить' }))
+  expect((await screen.findByLabelText('Отправляемое сообщение')).textContent).toBe('Второй вопрос')
+
+  secondPending.resolve(result(2, reply('knowledge', { text: 'Второй ответ помощника' })))
+  await screen.findByText('Второй ответ помощника')
+
+  const msgs = document.getElementById('msgs')!
+  const textOrder = msgs.textContent ?? ''
+  const idxQ1 = textOrder.indexOf(`Первый вопрос ${synthetic}`)
+  const idxA1 = textOrder.indexOf('Первый ответ помощника')
+  const idxQ2 = textOrder.indexOf('Второй вопрос')
+  const idxA2 = textOrder.indexOf('Второй ответ помощника')
+  expect(idxQ1).toBeGreaterThan(-1)
+  expect(idxQ1).toBeLessThan(idxA1)
+  expect(idxA1).toBeLessThan(idxQ2)
+  expect(idxQ2).toBeLessThan(idxA2)
+  expect(screen.getAllByLabelText('Ваше сообщение')).toHaveLength(2)
+  expect(sessionStorage.getItem(CHAT_KEY) ?? '').not.toContain('Первый вопрос')
+  expect(sessionStorage.getItem(CHAT_VIEW_KEY) ?? '').not.toContain('Первый вопрос')
 })

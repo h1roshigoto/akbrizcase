@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import type { CatalogSource } from '../api/catalog'
-import type { CatalogQuery, UUID } from '../api/types'
+import type { CatalogCard as CatalogCardType, CatalogQuery, UUID } from '../api/types'
+import { toKopecks } from '../state/money'
 import { useResource } from '../state/useResource'
 import { useSelection } from '../state/selection'
 import { CatalogCard } from '../components/CatalogCard'
@@ -29,6 +30,28 @@ const viewFromHash = (defaultView: PortalView): PortalView => {
   return ['home', 'catalog', 'chat', 'wizard', 'request', 'support', 'docs', 'tech'].includes(key)
     ? key as PortalView
     : key === 'selection' ? 'catalog' : defaultView
+}
+
+export type CatalogSort = 'default' | 'price_asc' | 'price_desc' | 'name_asc'
+
+const kindOrder = (item: CatalogCardType) => (item.kind === 'product' ? 0 : 1)
+
+export function sortCatalogItems(
+  items: readonly CatalogCardType[],
+  sort: CatalogSort,
+): CatalogCardType[] {
+  return [...items].sort((a, b) => {
+    const byKind = kindOrder(a) - kindOrder(b)
+    if (byKind !== 0 || sort === 'default') return byKind
+    if (sort === 'name_asc') return a.name.localeCompare(b.name, 'ru')
+    const pa = a.price_mode === 'fixed' && a.price !== null ? toKopecks(a.price) : null
+    const pb = b.price_mode === 'fixed' && b.price !== null ? toKopecks(b.price) : null
+    if (pa === null && pb === null) return a.name.localeCompare(b.name, 'ru')
+    if (pa === null) return 1
+    if (pb === null) return -1
+    if (pa !== pb) return sort === 'price_asc' ? (pa < pb ? -1 : 1) : (pa > pb ? -1 : 1)
+    return a.name.localeCompare(b.name, 'ru')
+  })
 }
 
 const itemFromHash = (): UUID | null => /^#part-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.exec(window.location.hash)?.[1]?.toLowerCase() as UUID ?? null
@@ -124,6 +147,7 @@ export function CatalogPage({
   }
   const selection = useSelection()
   const [search, setSearch] = useState('')
+  const [sort, setSort] = useState<CatalogSort>('default')
   const [query, setQuery] = useState<CatalogQuery>({ limit: 20, offset: 0 })
   useEffect(() => {
     const timer = setTimeout(() => setQuery(v => (v.q ?? '') === search.trim() ? v : ({ ...v, q: search.trim(), offset: 0 })), 120)
@@ -145,6 +169,7 @@ export function CatalogPage({
   const catalog = useResource(loadItems)
   const reset = () => {
     setSearch('')
+    setSort('default')
     setQuery({ limit: 20, offset: 0 })
   }
   const openItem = (id: UUID) => {
@@ -219,13 +244,27 @@ export function CatalogPage({
                 <label><input type="radio" name="m" checked={!query.model_id} onChange={() => setQuery(v => ({...v, model_id:null, offset:0}))} /><span>Все модели</span></label>
                 {models.data?.map(m => <label key={m.id}><input type="radio" name="m" checked={query.model_id === m.id} onChange={() => setQuery(v => ({...v, model_id:m.id, offset:0}))} /><span>{m.name}</span></label>)}
               </div>
+              <label className="catalog-sort">
+                Сортировка внутри групп на странице
+                <select
+                  className="in"
+                  aria-label="Сортировка каталога"
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value as CatalogSort)}
+                >
+                  <option value="default">Сначала товары, затем услуги</option>
+                  <option value="price_asc">Сначала дешевле</option>
+                  <option value="price_desc">Сначала дороже</option>
+                  <option value="name_asc">По названию (А–Я)</option>
+                </select>
+              </label>
               <button className="btn sm" type="button" data-cart="" aria-label={`Открыть корзину, позиций: ${selection.items.length}`} onClick={() => setDrawerOpen(true)}>Заявка ({selection.items.reduce((n,i) => n+i.qty,0)})</button>
             </form>
             {models.status === 'success' && !models.data.length && <p className="tip">Модели оборудования пока не опубликованы.</p>}
             {models.status === 'error' && <p className="inline-error" role="alert">Не удалось загрузить модели. <button onClick={() => setModelAttempt(v => v+1)}>Повторить загрузку моделей</button></p>}
             <section aria-label="Результаты каталога" aria-busy={catalog.status === 'loading'} ref={catalogAnchor} tabIndex={-1}>
               {catalog.status !== 'success' ? <StatusPanel kind={catalog.status} onRetry={() => setAttempt(v => v+1)} /> : catalog.data.items.length === 0 ? <StatusPanel kind="empty" onReset={reset} /> : <>
-                <div className="pcards" id="pcards">{catalog.data.items.map(item => <CatalogCard key={item.id} item={item} selection={selection} onOpen={openItem} />)}</div>
+                <div className="pcards" id="pcards">{sortCatalogItems(catalog.data.items, sort).map(item => <CatalogCard key={item.id} item={item} selection={selection} onOpen={openItem} />)}</div>
                 {catalog.data.total > catalog.data.limit && <div className="catalog-pagination"><p role="status">Показано {catalog.data.offset+1}–{catalog.data.offset+catalog.data.items.length} из {catalog.data.total}</p><button className="btn ghost sm" disabled={catalog.data.offset===0} onClick={() => setQuery(v=>({...v,offset:Math.max(0,(v.offset??0)-20)}))}>Назад</button><button className="btn ghost sm" disabled={catalog.data.offset+catalog.data.limit>=catalog.data.total || catalog.data.offset+20>10000} onClick={()=>setQuery(v=>({...v,offset:(v.offset??0)+20}))}>Далее</button></div>}
               </>}
             </section>

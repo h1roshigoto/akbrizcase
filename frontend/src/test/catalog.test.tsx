@@ -438,4 +438,72 @@ describe('catalog UI on approved fixtures', () => {
         .disabled,
     ).toBe(true)
   })
+
+  it('always displays products before services and supports sorting by price and name', async () => {
+    const baseProduct: CatalogCard = fixtures.catalog_page.items[0]!
+    const expensiveProduct: CatalogCard = {
+      ...baseProduct,
+      id: '00000000-0000-4000-8000-000000000101',
+      sku: 'P-EXP',
+      name: 'Блок питания старший',
+      price_mode: 'fixed',
+      price: '9000.00',
+    }
+    const cheapProduct: CatalogCard = {
+      ...baseProduct,
+      id: '00000000-0000-4000-8000-000000000102',
+      sku: 'P-CHP',
+      name: 'Адаптер базовый',
+      price_mode: 'fixed',
+      price: '500.00',
+    }
+    const expensiveService: CatalogCard = {
+      ...service,
+      id: '00000000-0000-4000-8000-000000000103',
+      sku: 'S-EXP',
+      name: 'Монтаж',
+      price_mode: 'fixed',
+      price: '15000.00',
+    }
+    const cheapService: CatalogCard = {
+      ...service,
+      id: '00000000-0000-4000-8000-000000000104',
+      sku: 'S-CHP',
+      name: 'Выезд',
+      price_mode: 'fixed',
+      price: '30.00',
+    }
+    const user = userEvent.setup()
+    render(
+      <CatalogPage
+        source={{
+          ...fixtureCatalog,
+          getItems: async () => ({
+            items: [cheapService, expensiveProduct, expensiveService, cheapProduct],
+            total: 4,
+            limit: 20,
+            offset: 0,
+          }),
+        }}
+      />,
+    )
+    await screen.findByText('P-EXP')
+    const cardSkus = () =>
+      screen
+        .getByRole('region', { name: 'Результаты каталога' })
+        .querySelectorAll('article > small')
+    const listSkus = () => Array.from(cardSkus()).map((el) => el.textContent)
+    // Default keeps products first even if service appeared earlier in payload.
+    expect(listSkus()).toEqual(['P-EXP', 'P-CHP', 'S-CHP', 'S-EXP'])
+
+    const sortSelect = screen.getByLabelText('Сортировка каталога')
+    await user.selectOptions(sortSelect, 'price_asc')
+    expect(listSkus()).toEqual(['P-CHP', 'P-EXP', 'S-CHP', 'S-EXP'])
+
+    await user.selectOptions(sortSelect, 'price_desc')
+    expect(listSkus()).toEqual(['P-EXP', 'P-CHP', 'S-EXP', 'S-CHP'])
+
+    await user.selectOptions(sortSelect, 'name_asc')
+    expect(listSkus()).toEqual(['P-CHP', 'P-EXP', 'S-CHP', 'S-EXP'])
+  })
 })

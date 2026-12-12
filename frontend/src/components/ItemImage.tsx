@@ -2,6 +2,18 @@ import { useState } from 'react'
 import type { CatalogCard } from '../api/types'
 import { Icon } from './Icon'
 
+function serviceIconName(name: string) {
+  const lower = name.toLowerCase()
+  if (lower.includes('транспорт') || lower.includes('достав'))
+    return 'service-transport' as const
+  if (lower.includes('демонтаж')) return 'service-dismantle' as const
+  if (lower.includes('монтаж')) return 'service-install' as const
+  if (lower.includes('диагностик')) return 'service-diagnostics' as const
+  if (lower.includes('ремонт') || lower.includes('обслуж'))
+    return 'service-repair' as const
+  return 'service' as const
+}
+
 export function ItemImage({ item }: { item: CatalogCard }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
   // This exact SKU has a presentation override, independent of its commercial data.
@@ -30,7 +42,7 @@ export function ItemImage({ item }: { item: CatalogCard }) {
         />
       ) : service ? (
         <div className="image-placeholder service-illustration" role="img" aria-label="Сервисная услуга">
-          <Icon name="service" />
+          <Icon name={serviceIconName(item.name)} />
         </div>
       ) : (
         <div

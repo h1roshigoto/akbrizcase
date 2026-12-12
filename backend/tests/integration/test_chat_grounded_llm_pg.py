@@ -155,7 +155,12 @@ def test_grounded_knowledge_commerce_diagnose_and_zero_db_pool_held(
     body = resp.json()
     assert body["reply"]["mode"] == "knowledge"
     assert body["reply"]["resolution"] == "results"
-    assert body["reply"]["text"] == f"Ответ LLM по запросу: {needle}"
+    assert body["reply"]["text"] == (
+        "Источники подобраны с помощью GigaChat.\n\n"
+        "Цитаты из опубликованных материалов (не диагноз):\n\n"
+        f"[1] {needle}: тестовый фрагмент по датчику."
+    )
+    assert "Ответ LLM" not in body["reply"]["text"]
     assert len(body["reply"]["sources"]) == 1
     assert any(a["type"] == "open_document" for a in body["reply"]["actions"])
     assert checked_out_during_llm == [0]
@@ -275,7 +280,12 @@ def test_revocation_during_phase2_and_after_commit_fails_closed(
         llm_client_browser, sid, tok, needle_committed, 1, request_id=req_id
     )
     assert r2.status_code == 200
-    assert r2.json()["reply"]["text"] == "Сохранённый ответ по документу"
+    assert r2.json()["reply"]["text"] == (
+        "Источники подобраны с помощью GigaChat.\n\n"
+        "Цитаты из опубликованных материалов (не диагноз):\n\n"
+        f"[1] {needle_committed}: второй тестовый фрагмент."
+    )
+    assert "Сохранённый ответ" not in r2.json()["reply"]["text"]
 
     with llm_db.unit_of_work() as db_session:
         db_session.execute(
@@ -347,3 +357,85 @@ def test_version_race_and_provider_error_fallback(
         assert fb.json()["reply"]["text"].startswith(
             "Цитаты из опубликованных материалов"
         )
+
+
+def test_follow_up_only_reuses_live_evidence(
+    llm_client_browser: TestClient, llm_db: Database
+) -> None:
+    _, src, needle, _ = _seed_corpus(llm_db)
+    calls: list[GroundedRequest] = []
+
+    def select_source(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
+        calls.append(req)
+        return GroundedAnswer(
+            answer="Неподтверждённая цена 999 RUB, есть в наличии",
+            cited_section_ids=[src.section_id],
+        ), TokenUsage(total_tokens=10)
+
+    app.state.llm_client = _make_stub_llm(select_source)
+    client = llm_client_browser
+    owner = create(client, mode="knowledge")
+    sid, token = owner["session_id"], owner["session_token"]
+    first = _post_text(client, sid, token, needle, 0)
+    assert first.status_code == 200 and "999 RUB" not in first.text
+    assert _post_text(client, sid, "0" * 64, "Подробнее", 1).status_code == 404
+    request_id = uuid4()
+    second = _post_text(client, sid, token, "Подробнее", 1, request_id)
+    assert second.status_code == 200 and second.json()["reply"] == first.json()["reply"]
+    assert len(calls) == 2
+    assert calls[1].question == "Подробнее о выбранных материалах"
+    assert [f.section_id for f in calls[1].fragments] == [src.section_id]
+    assert not calls[1].items and "history" not in calls[1].model_dump()
+    assert "999 RUB" not in calls[1].model_dump_json()
+    with llm_db.unit_of_work() as db_session:
+        db_session.execute(
+            update(DocumentVersion)
+            .where(DocumentVersion.id == src.document_version_id)
+            .values(status="revoked")
+        )
+    replay = _post_text(client, sid, token, "Подробнее", 1, request_id)
+    assert replay.json()["reply"]["text"] == HANDOFF_TEXT
+    assert _post_text(client, sid, token, "Подробнее", 2).status_code == 200
+    assert len(calls) == 2
+
+
+def test_grounded_commerce_refreshes_prices_during_generation_and_replay(
+    llm_client_browser: TestClient, llm_db: Database
+) -> None:
+    corpus_row, _, _, sku = _seed_corpus(llm_db)
+    calls = 0
+
+    def change_price(value: int) -> None:
+        with llm_db.unit_of_work() as db_session:
+            db_session.execute(
+                update(CatalogItem)
+                .where(CatalogItem.id == corpus_row.item)
+                .values(
+                    price_mode="fixed", price=value, revision=CatalogItem.revision + 1
+                )
+            )
+
+    def generate(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
+        nonlocal calls
+        calls += 1
+        assert [item.item_id for item in req.items] == [corpus_row.item]
+        change_price(210)
+        return GroundedAnswer(
+            answer="Цена 999 RUB, гарантирована совместимость",
+            cited_item_ids=[corpus_row.item],
+        ), TokenUsage(total_tokens=10)
+
+    app.state.llm_client = _make_stub_llm(generate)
+    owner = create(llm_client_browser, mode="commerce")
+    sid, token = owner["session_id"], owner["session_token"]
+    request_id = uuid4()
+    for expected in ("210.00", "320.00"):
+        if calls:
+            change_price(320)
+        result = _post_text(llm_client_browser, sid, token, sku, 0, request_id)
+        assert result.status_code == 200
+        reply = result.json()["reply"]
+        assert reply["items"][0]["price"] == expected
+        assert reply["items"][0]["applicability"] is None
+        assert "999" not in reply["text"] and "гарантирована" not in reply["text"]
+    assert calls == 1
