@@ -260,13 +260,13 @@ export function ChatPage({
             </div>
             {state.next && <button className="chip" disabled={disabled} onClick={() => void controller.more()}>Загрузить предыдущие ответы</button>}
             {state.messages.filter(m => m.state_version !== state.version && !state.controlMessageIds.has(m.message_id)).map(m => <Fragment key={m.message_id}>
-              {state.userMessages[m.message_id] && <div className="m me" aria-label="Ваше сообщение">{state.userMessages[m.message_id]}</div>}
+              {state.userMessages[m.message_id] && <div className="m me" role="group" aria-label="Ваш вопрос">{state.userMessages[m.message_id]}</div>}
               <ReplyView reply={m.reply} disabled={disabled} {...(onSupport && { onSpecialist: support })} />
             </Fragment>)}
-            {!systemReply && currentExchange && state.userMessages[currentExchange.message_id] && <div className="m me" aria-label="Ваше сообщение">{state.userMessages[currentExchange.message_id]}</div>}
+            {!systemReply && currentExchange && state.userMessages[currentExchange.message_id] && <div className="m me" role="group" aria-label="Ваш вопрос">{state.userMessages[currentExchange.message_id]}</div>}
             {currentReply(false)}
             {reply.mode === 'commerce' && <div className="chips"><button className="chip" disabled={disabled} onClick={onBack}>Перейти в каталог</button></div>}
-            {state.pendingUserText && <div className="m me" aria-label="Отправляемое сообщение">{state.pendingUserText}</div>}
+            {state.pendingUserText && <div className="m me" role="group" aria-label="Отправляемый вопрос">{state.pendingUserText}</div>}
           </>}
           {recovery}
         </div>
