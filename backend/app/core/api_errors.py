@@ -102,7 +102,11 @@ def install_api_errors(app: FastAPI) -> None:
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         )
         if request.url.path.startswith("/api/v1/") or administrative_request(request):
-            response.headers["Cache-Control"] = "no-store"
+            if (
+                response.status_code not in (200, 304)
+                or "cache-control" not in response.headers
+            ):
+                response.headers["Cache-Control"] = "no-store"
         emit(
             "HTTP_REQUEST",
             request_id=str(request.state.request_id),

@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import json
 import os
 import secrets
 import struct
@@ -344,8 +345,6 @@ def test_sandbox_uses_existing_kernel_boundary() -> None:
     fd = sealed_snapshot(picture())
     try:
         run_parser(fd, "image-check", limits=IMAGE_LIMITS)
-        import json
-
         result = json.loads(run_parser(fd, "probe"))
         assert result["uid"] != 0
         assert all(
@@ -412,3 +411,53 @@ def test_real_clamav_rejects_infected_reencoded_output(images: ImagePipeline) ->
     with pytest.raises(FileRejected, match="SCANNER_INFECTED"):
         images.accept(io.BytesIO(data), filename="a.png", mime="image/png")
     assert not list((images.root / "images/verified").iterdir())
+
+
+def test_prepare_does_not_rescan_or_redecode_verified_image(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    expected = (images.root / "images/verified" / accepted.image_key).read_bytes()
+    os.utime(images.scanner.database / "test.ndb", (1, 1))
+
+    def fail_scan(descriptor: int) -> object:
+        pytest.fail("ClamAV scan must not run on verified image read path")
+
+    def fail_parser(*args: object, **kwargs: object) -> bytes:
+        pytest.fail("Pillow sandbox parser must not run on verified image read path")
+
+    monkeypatch.setattr(images.scanner, "scan", fail_scan)
+    monkeypatch.setattr(image_module, "run_parser", fail_parser)
+
+    with images.prepare(accepted.image_key) as (metadata, descriptor):
+        assert metadata == accepted
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        assert os.read(descriptor, MAX_BYTES + 1) == expected
+    with pytest.raises(OSError):
+        os.fstat(descriptor)
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    ["empty_version", "bool_checked_at", "zero_signatures_at", "extra_key"],
+)
+def test_prepare_rejects_invalid_scan_receipt_metadata(
+    images: ImagePipeline, tamper: str
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    receipt_path = images.root / "images/receipts" / accepted.image_key
+    receipt = json.loads(receipt_path.read_text(encoding="ascii"))
+    if tamper == "empty_version":
+        receipt["output_scan"]["database_version"] = "   "
+    elif tamper == "bool_checked_at":
+        receipt["original_scan"]["checked_at"] = True
+    elif tamper == "zero_signatures_at":
+        receipt["output_scan"]["signatures_at"] = 0
+    else:
+        receipt["original_scan"]["extra"] = "unexpected"
+    receipt_path.chmod(0o600)
+    receipt_path.write_text(json.dumps(receipt), encoding="ascii")
+    receipt_path.chmod(0o400)
+    with pytest.raises(FileRejected, match="EVIDENCE_INVALID"):
+        with images.prepare(accepted.image_key):
+            pytest.fail("invalid scan receipt must never yield")

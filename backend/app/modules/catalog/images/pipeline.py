@@ -1,4 +1,4 @@
-"""Bounded quarantine, double AV, isolated re-encoding and immutable storage."""
+"""Bounded quarantine, upload double AV/re-encoding, and verified read storage."""
 
 import hashlib
 import json
@@ -87,6 +87,34 @@ class VerifiedImage:
     output_scan: ScanStamp
 
 
+def _valid_stamp(raw: object) -> ScanStamp:
+    if not isinstance(raw, dict) or set(raw) != {
+        "checked_at",
+        "database_version",
+        "signatures_at",
+    }:
+        raise FileRejected("EVIDENCE_INVALID")
+    checked_at = raw["checked_at"]
+    database_version = raw["database_version"]
+    signatures_at = raw["signatures_at"]
+    if (
+        not isinstance(checked_at, int)
+        or isinstance(checked_at, bool)
+        or checked_at <= 0
+        or not isinstance(signatures_at, int)
+        or isinstance(signatures_at, bool)
+        or signatures_at <= 0
+        or not isinstance(database_version, str)
+        or not database_version.strip()
+    ):
+        raise FileRejected("EVIDENCE_INVALID")
+    return ScanStamp(
+        checked_at=checked_at,
+        database_version=database_version,
+        signatures_at=signatures_at,
+    )
+
+
 class ImagePipeline:
     def __init__(
         self,
@@ -97,7 +125,11 @@ class ImagePipeline:
     ) -> None:
         self.root = root
         self.scanner = _scanner if _scanner is not None else ClamAV()
-        self.admission = _admission if _admission is not None else FileAdmission(root)
+        self.admission = (
+            _admission
+            if _admission is not None
+            else FileAdmission(root, max_concurrent=4)
+        )
 
     @classmethod
     def from_environment(cls) -> "ImagePipeline":
@@ -221,8 +253,8 @@ class ImagePipeline:
                 mime,
                 len(data),
                 evidence["checksum_sha256"],
-                ScanStamp(**evidence["original_scan"]),
-                ScanStamp(**evidence["output_scan"]),
+                _valid_stamp(evidence["original_scan"]),
+                _valid_stamp(evidence["output_scan"]),
             ), data
         except FileRejected:
             raise
@@ -236,9 +268,10 @@ class ImagePipeline:
 
     @contextmanager
     def prepare(self, key: str) -> Iterator[tuple[VerifiedImage, int]]:
-        """Fresh scan/full decode, sealed snapshot and exit integrity check.
+        """Verified-storage read snapshot with strict metadata/receipt/SHA-256 checks.
 
-        Complete expensive work before acquiring any catalog/staff row locks.
+        Upload (accept()) owns double AV scanning and isolated Pillow re-encoding.
+        Complete storage reads before acquiring any catalog/staff row locks.
         Exit this context inside the binding UoW, before its commit.
         """
         valid_key(key)
@@ -250,8 +283,6 @@ class ImagePipeline:
                 descriptor = sealed_snapshot(data)
                 prepared.callback(os.close, descriptor)
                 del data
-                self.scanner.scan(descriptor)
-                run_parser(descriptor, "image-check", limits=IMAGE_LIMITS)
             yield metadata, descriptor
             if self._checked(verified, receipts, key)[0] != metadata:
                 raise FileRejected("FILE_CHANGED")

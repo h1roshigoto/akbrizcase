@@ -1,5 +1,6 @@
 """Image acceptance with PostgreSQL 16, real ClamAV/FDs, HTTP and commit races."""
 
+import hashlib
 import io
 import os
 from collections.abc import Iterator
@@ -162,7 +163,10 @@ def test_install_replace_remove_http_and_orders(
         )
         assert response.headers["content-disposition"] == "inline"
         assert response.headers["x-content-type-options"] == "nosniff"
-        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["cache-control"] == "no-cache"
+        assert (
+            response.headers["etag"] == f'"{hashlib.sha256(first_bytes).hexdigest()}"'
+        )
         detail = read_client.get(f"/api/v1/catalog/items/{first.id}").json()
         page = read_client.get("/api/v1/catalog/items").json()
         assert detail["image_url"] == url(first)
@@ -667,3 +671,157 @@ def test_ten_concurrent_image_reads_and_subsequent_mutation_404(
     with serving(images):
         assert read_client.get(urls[0]).status_code == 404
         assert read_client.get(urls[1]).status_code == 200
+
+
+def test_get_serves_verified_image_without_clamav_or_pillow_on_read_path(
+    read_client: TestClient,
+    staff_database: Database,
+    images: ImagePipeline,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    identity = actor(read_client, staff_database)
+    row = replace(staff_database, identity, images, item(staff_database))
+    assert row.image_key is not None
+    expected = (images.root / "images/verified" / row.image_key).read_bytes()
+    expected_etag = f'"{hashlib.sha256(expected).hexdigest()}"'
+
+    def fail_scan(descriptor: int) -> object:
+        pytest.fail("ClamAV scan must not run on GET")
+
+    def fail_parser(*args: object, **kwargs: object) -> bytes:
+        pytest.fail("Pillow parser must not run on GET")
+
+    monkeypatch.setattr(images.scanner, "scan", fail_scan)
+    monkeypatch.setattr(pipeline_module, "run_parser", fail_parser)
+
+    with serving(images):
+        response = read_client.get(url(row))
+    assert response.status_code == 200
+    assert response.content == expected
+    assert response.headers["etag"] == expected_etag
+    assert response.headers["cache-control"] == "no-cache"
+
+
+def test_get_supports_etag_304_and_revokes_immediately(
+    read_client: TestClient,
+    staff_database: Database,
+    images: ImagePipeline,
+    monkeypatch: MonkeyPatch,
+) -> None:
+    identity = actor(read_client, staff_database)
+    row = replace(staff_database, identity, images, item(staff_database))
+    assert row.image_key is not None
+    expected = (images.root / "images/verified" / row.image_key).read_bytes()
+    digest = hashlib.sha256(expected).hexdigest()
+    etag = f'"{digest}"'
+
+    with serving(images):
+        with monkeypatch.context() as read_only_guard:
+            read_only_guard.setattr(
+                images.scanner,
+                "scan",
+                lambda *_: pytest.fail("ClamAV scan must not run on GET"),
+            )
+            read_only_guard.setattr(
+                pipeline_module,
+                "run_parser",
+                lambda *_, **__: pytest.fail("Pillow parser must not run on GET"),
+            )
+
+            first = read_client.get(url(row))
+            assert first.status_code == 200
+            assert first.content == expected
+            assert first.headers["cache-control"] == "no-cache"
+            assert first.headers["etag"] == etag
+            assert first.headers["x-content-type-options"] == "nosniff"
+
+            for header_value in (etag, f"W/{etag}", f'"other", {etag}', "*"):
+                not_modified = read_client.get(
+                    url(row), headers={"If-None-Match": header_value}
+                )
+                assert not_modified.status_code == 304
+                assert not_modified.content == b""
+                assert not_modified.headers["etag"] == etag
+                assert not_modified.headers["cache-control"] == "no-cache"
+                assert not_modified.headers["x-content-type-options"] == "nosniff"
+
+            for mismatch in ('"0000"', digest):
+                full = read_client.get(url(row), headers={"If-None-Match": mismatch})
+                assert full.status_code == 200
+                assert full.content == expected
+
+            single_slot = FileAdmission(
+                images.root, max_concurrent=1, wait_timeout=0.05
+            )
+            read_only_guard.setattr(images, "admission", single_slot)
+            with single_slot.acquire():
+                busy = read_client.get(url(row), headers={"If-None-Match": etag})
+                assert busy.status_code == 503
+                assert busy.headers["retry-after"] == "5"
+                assert busy.headers["cache-control"] == "no-store"
+
+        replaced = replace(staff_database, identity, images, row, color="blue")
+        assert replaced.image_key is not None
+        replaced_bytes = (
+            images.root / "images/verified" / replaced.image_key
+        ).read_bytes()
+        replaced_etag = f'"{hashlib.sha256(replaced_bytes).hexdigest()}"'
+
+        old_after_replace = read_client.get(url(row), headers={"If-None-Match": etag})
+        assert old_after_replace.status_code == 404
+        assert old_after_replace.headers["cache-control"] == "no-store"
+
+        fresh = read_client.get(url(replaced), headers={"If-None-Match": replaced_etag})
+        assert fresh.status_code == 304
+
+        with staff_database.unit_of_work() as session:
+            removed = CatalogImageService(session, identity, images).remove(
+                replaced.id, replaced.revision
+            )
+        removed_response = read_client.get(
+            url(replaced), headers={"If-None-Match": replaced_etag}
+        )
+        assert removed_response.status_code == 404
+        assert removed_response.headers["cache-control"] == "no-store"
+
+        archived_src = replace(staff_database, identity, images, removed, color="green")
+        assert archived_src.image_key is not None
+        archived_bytes = (
+            images.root / "images/verified" / archived_src.image_key
+        ).read_bytes()
+        archived_etag = f'"{hashlib.sha256(archived_bytes).hexdigest()}"'
+        with staff_database.unit_of_work() as session:
+            CatalogWriteService(session, identity).change_item_state(
+                archived_src.id,
+                ItemState(expected_revision=archived_src.revision),
+                "archive",
+            )
+        archived_response = read_client.get(
+            url(archived_src), headers={"If-None-Match": archived_etag}
+        )
+        assert archived_response.status_code == 404
+        assert archived_response.headers["cache-control"] == "no-store"
+
+        service_row = replace(
+            staff_database, identity, images, item(staff_database, "service")
+        )
+        assert service_row.image_key is not None
+        service_bytes = (
+            images.root / "images/verified" / service_row.image_key
+        ).read_bytes()
+        service_etag = f'"{hashlib.sha256(service_bytes).hexdigest()}"'
+        assert (
+            read_client.get(
+                url(service_row), headers={"If-None-Match": service_etag}
+            ).status_code
+            == 304
+        )
+        tampered_path = images.root / "images/verified" / service_row.image_key
+        tampered_path.chmod(0o600)
+        tampered_path.write_bytes(picture(color="green"))
+        tampered_path.chmod(0o400)
+        tampered_response = read_client.get(
+            url(service_row), headers={"If-None-Match": service_etag}
+        )
+        assert tampered_response.status_code == 404
+        assert tampered_response.headers["cache-control"] == "no-store"
