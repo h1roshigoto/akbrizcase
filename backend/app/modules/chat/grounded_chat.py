@@ -140,7 +140,9 @@ def prepare_grounded_context(
         if reply.mode != row.mode or reply.resolution != "results":
             return None
         try:
-            kb_hits = [knowledge.get_excerpt(s.section_id) for s in reply.sources]
+            kb_hits = [
+                knowledge.get_grounded_excerpt(s.section_id) for s in reply.sources
+            ]
         except SourceNotFound:
             return None
         cards = reply.items
@@ -268,7 +270,7 @@ def materialize_grounded_reply(
         excerpts: list[str] = []
         doc_actions: list[ChatAction] = []
         for sid in candidate.cited_section_ids:
-            hit = knowledge.get_excerpt(sid)
+            hit = knowledge.get_grounded_excerpt(sid)
             sources.append(hit.source)
             excerpts.append(hit.excerpt)
             doc_actions.append(

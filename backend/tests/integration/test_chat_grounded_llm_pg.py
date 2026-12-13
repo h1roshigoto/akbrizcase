@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.pool import QueuePool
 from test_catalog_applicability import Corpus, corpus
 from test_chat_modes import edition
@@ -22,8 +22,10 @@ from app.main import app
 from app.modules.catalog.models import CatalogItem
 from app.modules.chat.diagnosis import HANDOFF_TEXT
 from app.modules.chat.grounded_chat import prepare_grounded_context
-from app.modules.chat.models import ChatSession
+from app.modules.chat.models import ChatMessage, ChatSession
+from app.modules.kb.access import PUBLIC_VIEWER
 from app.modules.kb.models import DocumentVersion
+from app.modules.kb.read_service import KnowledgeReadService
 from app.modules.llm import GroundedAnswer, GroundedRequest, LLMError, TokenUsage
 from app.schemas.chat import ChatMessageCreate
 from app.schemas.sources import SourceRef
@@ -397,6 +399,103 @@ def test_follow_up_only_reuses_live_evidence(
     assert replay.json()["reply"]["text"] == HANDOFF_TEXT
     assert _post_text(client, sid, token, "Подробнее", 2).status_code == 200
     assert len(calls) == 2
+
+
+def _retire_published(db: Database, src: SourceRef) -> None:
+    with db.unit_of_work() as session:
+        retired = session.scalar(
+            update(DocumentVersion)
+            .where(
+                DocumentVersion.id == src.document_version_id,
+                DocumentVersion.status == "published",
+            )
+            .values(status="retired")
+            .returning(DocumentVersion.id)
+        )
+        assert retired == src.document_version_id
+
+
+@pytest.mark.parametrize("grounded", [False, True], ids=["local", "grounded"])
+def test_retirement_before_follow_up_and_replay(
+    llm_client_browser: TestClient, llm_db: Database, grounded: bool
+) -> None:
+    _, src, needle, _ = _seed_corpus(llm_db)
+    calls: list[GroundedRequest] = []
+
+    def generate(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
+        calls.append(req)
+        return GroundedAnswer(
+            answer="Synthetic", cited_section_ids=[src.section_id]
+        ), TokenUsage(total_tokens=10)
+
+    client = llm_client_browser
+    owner = create(client, mode="knowledge")
+    sid, token = owner["session_id"], owner["session_token"]
+    request_id = uuid4()
+    provider = _make_stub_llm(generate)
+    app.state.llm_client = provider if grounded else None
+    first = _post_text(client, sid, token, needle, 0, request_id)
+    assert first.status_code == 200 and needle in first.json()["reply"]["text"]
+    assert len(calls) == int(grounded)
+    if grounded:
+        assert [f.section_id for f in calls[0].fragments] == [src.section_id]
+
+    _retire_published(llm_db, src)
+    with llm_db.unit_of_work() as session:
+        exact = KnowledgeReadService(session, PUBLIC_VIEWER).get_excerpt(src.section_id)
+        assert exact.source.document_version_id == src.document_version_id
+        assert needle in exact.excerpt
+
+    # A local first reply still projects its historical source. A new provider
+    # request must reject that same edition independently of replay policy.
+    app.state.llm_client = provider
+    replay = _post_text(client, sid, token, needle, 0, request_id)
+    history = client.get(f"/api/v1/chat/sessions/{sid}", headers=_headers(token))
+    assert replay.status_code == history.status_code == 200
+    for reply in (replay.json()["reply"], history.json()["messages"][0]["reply"]):
+        if grounded:
+            assert reply["resolution"] == "handoff" and reply["text"] == HANDOFF_TEXT
+            assert not reply["sources"]
+        else:
+            assert needle in reply["text"]
+            assert reply["sources"][0]["section_id"] == str(src.section_id)
+
+    follow_up = _post_text(client, sid, token, "Подробнее", 1)
+    assert follow_up.status_code == 200
+    assert len(calls) == int(grounded)
+    assert follow_up.json()["reply"]["resolution"] in {"no_match", "handoff"}
+    assert needle not in follow_up.text
+
+
+def test_retirement_during_provider_call_prevents_grounded_commit(
+    llm_client_browser: TestClient, llm_db: Database
+) -> None:
+    _, src, needle, _ = _seed_corpus(llm_db)
+
+    def retire_in_flight(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
+        assert [f.section_id for f in req.fragments] == [src.section_id]
+        _retire_published(llm_db, src)
+        return GroundedAnswer(
+            answer="Synthetic", cited_section_ids=[src.section_id]
+        ), TokenUsage(total_tokens=10)
+
+    app.state.llm_client = _make_stub_llm(retire_in_flight)
+    owner = create(llm_client_browser, mode="knowledge")
+    sid, token = owner["session_id"], owner["session_token"]
+    request_id = uuid4()
+    result = _post_text(llm_client_browser, sid, token, needle, 0, request_id)
+    assert result.status_code == 200
+    assert result.json()["reply"]["text"] == HANDOFF_TEXT
+    # Projection alone could hide a stale reply already written in phase 3.
+    with llm_db.unit_of_work() as session:
+        saved = session.scalar(
+            select(ChatMessage.response).where(
+                ChatMessage.session_id == UUID(sid),
+                ChatMessage.request_id == request_id,
+            )
+        )
+        assert saved is not None and saved["llm_grounded"] is None
+        assert needle not in json.dumps(saved)
 
 
 def test_grounded_commerce_refreshes_prices_during_generation_and_replay(

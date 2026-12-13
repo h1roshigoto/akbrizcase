@@ -243,7 +243,9 @@ class ChatReplyProjector:
         ):
             return safe_reply(mode)
 
-        hits = [self.knowledge.get_excerpt(s.section_id) for s in saved.sources]
+        hits = [
+            self.knowledge.get_grounded_excerpt(s.section_id) for s in saved.sources
+        ]
         for old, hit in zip(saved.sources, hits, strict=True):
             if (old.document_id, old.document_version_id) != (
                 hit.source.document_id,
