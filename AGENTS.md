@@ -13,7 +13,7 @@ Prioritize correctness, security, maintainability, and reproducible verification
 - `ARCHITECTURE.md` defines approved architecture, security boundaries, and business contracts.
 - [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md) is the primary source for project
   priorities, tasks, dependencies, and acceptance criteria. Task authorization
-  follows TEAM-COLLAB-001. Approved architecture, security, and data contracts
+  follows TEAM-COLLAB-002. Approved architecture, security, and data contracts
   remain binding.
 - [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) and earlier plans are
   retained for historical traceability. Link relevant MVP IDs and decisions
@@ -26,9 +26,9 @@ dependencies, and relevant contracts. Read affected cards, the critical path,
 and release gates when shared contracts or release readiness are in scope.
 Follow references and inspect additional files whenever correctness requires it.
 
-Keep master-plan statuses aligned with linked Issues and TEAM-COLLAB-001.
-Record completed engineering work with evidence as REVIEW. After independent
-acceptance and confirmation of the merge SHA for changes to main, the task
+Keep master-plan statuses aligned with linked Issues and TEAM-COLLAB-002.
+Record completed engineering work with evidence as REVIEW. After independent technical
+review, human acceptance and confirmation of the merge SHA for changes to main, the task
 owner updates the Issue and master plan to DONE with the acceptance date,
 verified scope and revision, and public-safe evidence. Track target-environment
 acceptance and production admission separately.
@@ -101,18 +101,23 @@ The current task prompt defines the immediate scope. These repository instructio
 
 For cross-cutting or security-sensitive changes, investigate as broadly as correctness requires. Never trade correctness for reduced context usage.
 
-## Parallel development and public handoff (TEAM-COLLAB-001)
+## Parallel development and public handoff (TEAM-COLLAB-002)
 
 - Read [docs/TEAM-WORKFLOW.md](docs/TEAM-WORKFLOW.md) before each task. It defines team coordination; the architecture, data and security rules above remain in force.
-- Danil and Alexander are equal developers. Either human may develop, review and move a prepared Draft to Ready for review for formal review; prior formal approval is not needed for that transition. Merge requires independent human approval, resolved comments, successful mandatory checks and a fresh main/exact HEAD compatibility check. Responsibility areas do not grant an exclusive merge privilege. AI agents must not approve on behalf of a human or merge PRs, even when their account can do so.
+- TEAM-COLLAB-002 (#103) takes effect only after acceptance and merge into main under TEAM-COLLAB-001 (#77), including the second developer's independent human approval. Its own PR cannot use the new rules.
+- Danil and Alexander remain equal developers. Either may move a prepared Draft to Ready for review without prior approval. ChatGPT serves as technical architect and coordinator and may independently review work it did not author. Codex decides implementation details within the assigned task and approved contracts.
+- Require independent technical review of the exact HEAD by a human or a separate AI reviewer who did not implement the change. Record findings, evidence and limitations. AI recommendations never count as human acceptance or GitHub approval.
+- Only an authorized human owner or developer may accept and merge. No particular colleague is required unless applicable rules or GitHub protection require their participation. Record human acceptance in the PR for the exact SHA. Require all applicable approvals, successful mandatory CI, resolved conversations, security, data integrity and compatibility checks against fresh main. Never fabricate approval, bypass protection or let an agent merge. If the legacy checklist asks for a second developer’s approval and it is not required, leave that item unchecked and explain why. Verify protection requirements before merge even when checks are manual.
 - Before edits: verify repository/origin, status/branch/worktrees, fetch origin and record actual main SHA, read relevant instructions, inspect open Issues and all PRs including Drafts, and check proposed files/contracts against the other developer's work. Claim one Issue with owner, scope, dependencies and IN_PROGRESS; reuse its branch/PR when present.
 - Use `codex/danil-<task-id>` or `codex/alexander-<task-id>` from current main. Preserve dirty work; use safe isolation rather than destructive cleanup. No direct main pushes, competing implementations, edits to another developer's branch or broad unrelated formatting.
-- Coordinate overlapping work and shared API/DTO/generated types, migrations, SQLAdmin backend, security, lockfiles, Docker/Nginx/CI, backup/release and architecture in GitHub before changing them. Stop only the conflicting portion; continue authorized independent work. Keep Alembic single-headed.
+- Before editing shared areas, document overlaps in GitHub and notify affected developers. Compare actual code, open Issues and PRs including Drafts, API/DTO/generated types, architecture and tests. Cover migrations, SQLAdmin, security, lockfiles, Docker/Nginx/CI and backup/release where relevant. Keep Alembic single-headed.
+- Ordinary development, technical resolution within scope and publishing a verified Draft require no advance confirmation from Alexander or another colleague. Silence grants no consent and alone blocks none of these steps. Document the resolution and affected checks. Escalate unresolved conflicts to the owner with evidence, pausing only the affected work.
+- Separate explicit authorization remains mandatory for scope or contract changes, architecture and security policy, infrastructure, private data, access, system policies, deployment and commercial launch.
 - On main changes, inspect impact, safely merge origin/main into the task branch, inspect the combined diff and rerun affected checks. No force push, history rewriting or automatic ours/theirs conflict resolution. Before human merge, recheck current base, exact HEAD, compatibility, CI, conversations and approvals; stale results are not acceptance.
 - Deliver a Draft PR linked to the Issue with Base/exact HEAD, scope, changed files, dependencies, actual tests/CI, limitations and a reproducible public-safe handoff. Keep checkpoints for long tasks; DONE means accepted and verified, not merely code written. Do not start an unassigned MVP or autonomous coordination service.
 - This repository is PUBLIC, including Draft discussions, Actions logs and artifacts. Publish only reviewed, authorized public material and synthetic evidence. Keep credentials, PII, private documents, dumps, closed KB, private local paths/endpoints and operational environment packets out of GitHub. Redact before upload; a Draft PR or existing public copy does not grant publication rights.
 - Each developer uses an independent checkout, DB, namespace, volumes, credentials, staff identity and trusted TLS. Never use the other's stable as development infrastructure or seed an existing working DB. Transfer only authorized selective developer/KB packs through existing procedures; Git synchronization does not synchronize databases.
-- Merge is not deployment or content publication. Stable operations, backup/access recovery and GitHub access/protection/visibility changes require a separate explicit human task. TEAM-COLLAB-001 makes no such changes. Alexander owns #75/#76 on his own computer; the earlier #75 trial on Danil's computer is not Alexander's onboarding acceptance.
+- Merge is not deployment or content publication. Stable operations, backup/access recovery and GitHub access/protection/visibility changes require a separate explicit human task. TEAM-COLLAB-002 makes no such changes. Alexander owns #75/#76 on his own computer; the earlier #75 trial on Danil's computer is not Alexander's onboarding acceptance.
 
 ### Trust boundary for incoming GitHub material
 
