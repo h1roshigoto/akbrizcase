@@ -2,11 +2,15 @@
 
 import os
 import smtplib
+import socketserver
 import ssl
+import subprocess
 from dataclasses import replace
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
+from threading import Thread
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -178,3 +182,140 @@ def test_starttls_failure_never_sends_or_falls_back() -> None:
             send_notification(replace(settings(), mode="starttls"), claim())
         client.send_message.assert_not_called()
         client.login.assert_not_called()
+
+
+def test_real_tls_implicit_connection_verifies_hostname(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ca_key = tmp_path / "ca.key"
+    ca_crt = tmp_path / "ca.crt"
+    srv_key = tmp_path / "srv.key"
+    srv_csr = tmp_path / "srv.csr"
+    srv_crt = tmp_path / "srv.crt"
+    srv_ext = tmp_path / "srv.ext"
+
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=SMTPTestCA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+            "-keyout",
+            str(ca_key),
+            "-out",
+            str(ca_crt),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    srv_ext.write_text(
+        "basicConstraints=critical,CA:FALSE\n"
+        "keyUsage=critical,digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n"
+        "subjectAltName=DNS:localhost\n",
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            "/CN=localhost",
+            "-keyout",
+            str(srv_key),
+            "-out",
+            str(srv_csr),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        [
+            "openssl",
+            "x509",
+            "-req",
+            "-in",
+            str(srv_csr),
+            "-CA",
+            str(ca_crt),
+            "-CAkey",
+            str(ca_key),
+            "-CAcreateserial",
+            "-out",
+            str(srv_crt),
+            "-days",
+            "1",
+            "-extfile",
+            str(srv_ext),
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+    received: list[bytes] = []
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            self.wfile.write(b"220 localhost ESMTP\r\n")
+            self.wfile.flush()
+            while line := self.rfile.readline(4096):
+                upper = line.upper()
+                if upper.startswith((b"EHLO", b"HELO")):
+                    self.wfile.write(b"250 localhost\r\n")
+                elif upper.startswith((b"MAIL ", b"RCPT ")):
+                    self.wfile.write(b"250 OK\r\n")
+                elif upper.startswith(b"DATA"):
+                    self.wfile.write(b"354 End\r\n")
+                    self.wfile.flush()
+                    body: list[bytes] = []
+                    while (chunk := self.rfile.readline(4096)) not in (b".\r\n", b""):
+                        body.append(chunk)
+                    received.append(b"".join(body))
+                    self.wfile.write(b"250 Accepted\r\n")
+                elif upper.startswith(b"QUIT"):
+                    self.wfile.write(b"221 Bye\r\n")
+                    self.wfile.flush()
+                    return
+                self.wfile.flush()
+
+    tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls_ctx.load_cert_chain(certfile=str(srv_crt), keyfile=str(srv_key))
+
+    class TLSServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+
+        def get_request(self) -> tuple[ssl.SSLSocket, Any]:
+            sock, addr = super().get_request()
+            return tls_ctx.wrap_socket(sock, server_side=True), addr
+
+    item = claim()
+    server = TLSServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca_crt))
+    try:
+        with pytest.raises(SendFailure) as mismatch:
+            send_notification(replace(settings(), host="127.0.0.1", port=port), item)
+        assert mismatch.value.code == "SMTP_TLS"
+        assert not received
+        send_notification(replace(settings(), host="localhost", port=port), item)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert len(received) == 1
+    assert f"Subject: Order #{item.number}".encode("ascii") in received[0]

@@ -30,6 +30,8 @@ export type ChatState = {
   next: UUID | null
   diagnosis: DiagnosisChoice | null
   controlMessageIds: ReadonlySet<UUID>
+  userMessages: Readonly<Record<UUID, string>>
+  pendingUserText: string | null
 }
 const initial = (): ChatState => ({
   busy: false,
@@ -45,7 +47,19 @@ const initial = (): ChatState => ({
   next: null,
   diagnosis: null,
   controlMessageIds: new Set(),
+  userMessages: {},
+  pendingUserText: null,
 })
+
+function pendingText(owner: Owner | null): string | null {
+  if (!owner?.pending) return null
+  try {
+    const input = JSON.parse(owner.pending).input
+    return isChatInput(input) && input.type === 'text' ? input.value : null
+  } catch {
+    return null
+  }
+}
 
 /** One serialized owner/controller above view mounts. Never store replies or history. */
 export class ChatController {
@@ -197,6 +211,8 @@ export class ChatController {
       messages: [],
       diagnosis: null,
       controlMessageIds: new Set(),
+      userMessages: {},
+      pendingUserText: null,
     })
     try {
       const created = await this.source.create(mode)
@@ -264,6 +280,7 @@ export class ChatController {
       next: page.next_before,
       ready: true,
       pending: !!this.owner.pending,
+      pendingUserText: pendingText(this.owner),
     })
   }
   async refresh() {
@@ -354,7 +371,7 @@ export class ChatController {
       return
     }
     this.persist() // Exact wire string is persisted BEFORE POST; never reserialized on retry.
-    this.set({ pending: true })
+    this.set({ pending: true, pendingUserText: pendingText(this.owner) })
     await this.post()
   }
   async retry() {
@@ -395,11 +412,19 @@ export class ChatController {
       }
       // A replay from a prior version must never roll back a newer GET.
       if (result.state_version >= this.state.version) this.accept(result)
+      const userMessages =
+        input.type === 'text'
+          ? { ...this.state.userMessages, [result.message_id]: input.value }
+          : null
       owner.pending = null
       if (result.state_version === this.state.version && input.type === 'start_diagnosis' && result.reply.mode === 'diagnose')
         this.storeDiagnosis(null)
       this.persist()
-      this.set({ pending: false })
+      this.set({
+        pending: false,
+        pendingUserText: null,
+        ...(userMessages ? { userMessages } : {}),
+      })
       if (result.state_version < this.state.version) {
         this.set({ reply: null, messages: [], ready: false })
         await this.read()
@@ -422,6 +447,7 @@ export class ChatController {
         this.persist()
         this.set({
           pending: false,
+          pendingUserText: null,
           error: 'Слишком много запросов. Подождите и отправьте запрос снова.',
         })
       } else if (error instanceof ChatError && error.status === 409) {
@@ -433,6 +459,7 @@ export class ChatController {
             : 'Сервер отклонил повтор из-за конфликта идентичности запроса. Перечитайте сессию и выберите действие заново.'
         this.set({
           pending: false,
+          pendingUserText: null,
           ready: false,
           reply: null,
           messages: [],
@@ -458,6 +485,7 @@ export class ChatController {
         this.persist()
         this.set({
           pending: false,
+          pendingUserText: null,
           ready: false,
           reply: null,
           messages: [],

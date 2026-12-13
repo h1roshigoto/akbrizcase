@@ -68,4 +68,19 @@ describe('server catalog image boundary', () => {
     rerender(<ItemImage item={image(null, kind)} />)
     expect(screen.queryByAltText(product.name)).toBeNull()
   })
+
+  it.each([
+    'Первичный выезд для диагностики',
+    'Дополнительный выезд для ремонта',
+    'Демонтаж металлодетектора',
+    'Монтаж металлодетектора',
+    'Транспортные расходы',
+  ])('renders a neutral SVG service icon without text fallback for %s', (name) => {
+    const { container } = render(
+      <ItemImage item={{ ...image(null, 'service'), name }} />,
+    )
+    const img = screen.getByRole('img', { name: 'Сервисная услуга' })
+    expect(img.querySelector('svg path')?.getAttribute('d')).toBeTruthy()
+    expect(container.textContent).toBe('')
+  })
 })

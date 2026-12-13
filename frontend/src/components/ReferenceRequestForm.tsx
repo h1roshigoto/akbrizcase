@@ -75,6 +75,7 @@ export function ReferenceRequestForm({ values, onField, address, onAddress, addr
   return (
     <form className="panel form r" id="reqform" noValidate onSubmit={submit}>
       <h3>Данные учреждения</h3>
+      <p className="tip request-fields-note">Укажите контактное лицо и хотя бы один канал связи: телефон или e-mail.</p>
       <div className="f2">
         <label className="f">Название учреждения<input name="org" placeholder="Например, школа или колледж" autoComplete="organization" data-request-field="organization_name" {...feedback('organization_name')} disabled={disabled} value={values.organization_name} onChange={(e) => onField('organization_name', e.target.value)} />{message('organization_name')}</label>
         <fieldset className="f choice-f">
@@ -95,7 +96,7 @@ export function ReferenceRequestForm({ values, onField, address, onAddress, addr
           onCompositionStart={() => { composingName.current = true }}
           onCompositionEnd={event => { composingName.current = false; updateName(event.currentTarget) }}
           onChange={event => updateName(event.currentTarget)} />{message('name')}</label>
-        <label className="f">Телефон или e-mail<RequestPhoneInput name="phone" data-request-field="phone" {...feedback('phone')} disabled={disabled} value={values.phone} onValue={value => onField('phone', value)} />{message('phone')}</label>
+        <label className="f">Телефон<RequestPhoneInput name="phone" data-request-field="phone" {...feedback('phone')} disabled={disabled} value={values.phone} onValue={value => onField('phone', value)} />{message('phone')}</label>
       </div>
       <div className="f2">
         <label className="f"><span id="draft-email-label">E-mail</span><input type="email" name="email" aria-labelledby="draft-email-label" placeholder="name@example.ru" autoComplete="email" maxLength={254} data-request-field="email" {...feedback('email')}
@@ -107,6 +108,7 @@ export function ReferenceRequestForm({ values, onField, address, onAddress, addr
           <RequestAddressInput className={showErrors && addressProblem ? 'in bad' : 'in'} aria-labelledby="draft-delivery-label"
             aria-invalid={Boolean(showErrors && addressProblem)} aria-describedby={showErrors && addressProblem ? 'draft-delivery-error' : undefined}
             disabled={disabled || !addressEditable} value={address} onValue={onAddress} />
+          {!shipping && !addressEditable && <span className="tip">Для выбранных позиций доставка не требуется.</span>}
           {showErrors && addressProblem && <span id="draft-delivery-error" className="request-field-error" role="alert">{addressProblem}</span>}
         </label>
       </div>

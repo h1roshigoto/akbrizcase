@@ -245,8 +245,15 @@ class KnowledgeReadService:
             source=source_ref(*row), excerpt=row[2].text[:EXCERPT_CHARACTERS]
         )
 
+    def get_grounded_excerpt(self, section_id: UUID) -> KnowledgeHit:
+        """Only currently published public evidence may support a grounded reply."""
+        row = self._source_row(section_id, grounded=True)
+        return KnowledgeHit(
+            source=source_ref(*row), excerpt=row[2].text[:EXCERPT_CHARACTERS]
+        )
+
     def _source_row(
-        self, section_id: UUID
+        self, section_id: UUID, *, grounded: bool = False
     ) -> tuple[Document, DocumentVersion, DocumentSection]:
         row = self.session.execute(
             select(Document, DocumentVersion, DocumentSection)
@@ -259,7 +266,9 @@ class KnowledgeReadService:
             .where(
                 DocumentSection.id == section_id,
                 DocumentSection.assistant_allowed.is_(True),
-                accessible_version(self.viewer, exact=True),
+                accessible_version(PUBLIC_VIEWER)
+                if grounded
+                else accessible_version(self.viewer, exact=True),
             )
             .execution_options(populate_existing=True)
         ).one_or_none()

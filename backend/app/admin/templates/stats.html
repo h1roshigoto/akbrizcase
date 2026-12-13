@@ -9,6 +9,13 @@
   <button type="submit" class="btn btn-primary">Apply (maximum 90 days)</button>
   <a href="/admin/stats">Last 30 UTC days</a>
 </form>
+{% set fb_total = stats.feedback.positive + stats.feedback.negative %}
+<div class="adm-stats">
+  <div class="adm-stat"><small>Заявки (новых / всего)</small><b>{{ stats.orders.new }} / {{ stats.orders.total }}</b></div>
+  <div class="adm-stat"><small>Коммерческие / Поддержка</small><b>{{ stats.orders.commercial }} / {{ stats.orders.support }}</b></div>
+  <div class="adm-stat"><small>Сессии помощника</small><b>{{ stats.sessions.total }}</b></div>
+  <div class="adm-stat"><small>Полезность ответов</small><b>{{ ((stats.feedback.positive * 100) // fb_total) ~ '%' if fb_total > 0 else '—' }}</b></div>
+</div>
 <p>Calendar days include both boundaries in UTC. Counts describe only data still stored at query time.
 Retention and deletion can reduce these counts; deleted data is never reconstructed.
 An order that survives personal-data erasure remains counted.</p>

@@ -234,6 +234,8 @@ def send_notification(settings: SMTPSettings, claim: Claim) -> None:
         watchdog.daemon = True
         watchdog.start()
         try:
+            # Bind _host before connect for Python 3.12 TLS SNI/hostname check.
+            client._host = settings.host  # type: ignore[attr-defined]
             client.connect(settings.host, settings.port)
             if expired.is_set():
                 raise SendFailure("SMTP_TIMEOUT")

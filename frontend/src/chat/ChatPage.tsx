@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useRef,
   useState,
@@ -46,6 +47,7 @@ export function ChatPage({
   const [actionBusy, setActionBusy] = useState(false)
   const actionLock = useRef(false)
   const alive = useRef<AbortController | null>(null)
+  const msgsRef = useRef<HTMLDivElement | null>(null)
   const [notice, setNotice] = useState<{ mode: typeof presentation; text: string } | null>(null)
   const actionNotice = notice?.mode === presentation ? notice.text : ''
   const setActionNotice = (text: string) => setNotice(text ? { mode: presentation, text } : null)
@@ -77,6 +79,12 @@ export function ChatPage({
     modeRevision.current++
     setNotice(null)
   }, [presentation])
+  useEffect(() => {
+    if (presentation !== 'chat') return
+    if (state.version <= 0 && state.pendingUserText === null) return
+    const box = msgsRef.current
+    if (box) box.scrollTop = box.scrollHeight
+  }, [presentation, state.version, state.pendingUserText])
   const support = (action?: ChatReply['actions'][number]) => {
     if (disabled || actionLock.current) return
     const owner = controller.supportContext(action)
@@ -234,13 +242,16 @@ export function ChatPage({
       </>}
     </div>
   </>
+  const assistantModeLabel = reply?.mode === 'commerce'
+    ? 'Поиск по каталогу'
+    : reply?.mode === 'knowledge' ? 'Поиск по документам' : 'Пошаговая диагностика'
   return <main><div className="wrap restore-chat">
     <div className="wrap pg"><h1>Помощник</h1><p className="lead">Опишите, что случилось, или пройдите подбор по шагам. Ответы только по опубликованным документам.</p></div>
     <div className="chatgrid"><div className="chatcol">
       <div className="tabs" role="tablist" aria-label="Способ поиска неисправности">{(['chat','steps'] as const).map((tab, i) => <button key={tab} role="tab" type="button" id={i ? 't-wizard' : 't-chat'} aria-controls={i ? 'p-wizard' : 'p-chat'} aria-selected={presentation === tab} tabIndex={presentation === tab ? 0 : -1} onClick={() => onPresentation?.(tab)} onKeyDown={e => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {e.preventDefault(); onPresentation?.(i ? 'chat' : 'steps'); document.getElementById(i ? 't-chat' : 't-wizard')?.focus()} }}>{i ? 'Подбор по шагам' : 'Чат с помощником'}</button>)}</div>
       {presentation === 'chat' ? <section className="panel chat" id="p-chat" role="tabpanel" aria-labelledby="t-chat">
-        <div className="top"><div className="ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a1 1 0 0 1 1 1v1.1A7 7 0 0 1 19 11v1h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1v1a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1v-1a7 7 0 0 1 6-6.9V3a1 1 0 0 1 1-1Zm-3 9a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z" /></svg></div><div><b>Помощник по МТД-КА</b><small>Отвечает по документам завода</small></div></div>
-        <div className="msgs" id="msgs" role="log" aria-live="polite">
+        <div className="top"><div className="ava"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a1 1 0 0 1 1 1v1.1A7 7 0 0 1 19 11v1h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1v1a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1v-1a7 7 0 0 1 6-6.9V3a1 1 0 0 1 1-1Zm-3 9a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z" /></svg></div><div><b>Помощник по МТД-КА</b>{reply && <small role="status">{assistantModeLabel}</small>}</div></div>
+        <div className="msgs" id="msgs" role="log" aria-live="polite" ref={msgsRef}>
           <p className="chat-privacy">Не указывайте в чате ФИО, телефон, email и другие персональные данные. Для обращения используйте предназначенную для этого форму.</p>
           {reply && <>
             {diagnosis(false)}
@@ -248,10 +259,14 @@ export function ChatPage({
               {(activeDiagnosis || state.diagnosis) && <button className="chip" disabled={disabled} onClick={resetDiagnosis}>Начать заново</button>}
             </div>
             {state.next && <button className="chip" disabled={disabled} onClick={() => void controller.more()}>Загрузить предыдущие ответы</button>}
-            {state.messages.filter(m => m.state_version !== state.version && !state.controlMessageIds.has(m.message_id)).map(m => <ReplyView key={m.message_id}
-              reply={m.reply} disabled={disabled} {...(onSupport && { onSpecialist: support })} />)}
+            {state.messages.filter(m => m.state_version !== state.version && !state.controlMessageIds.has(m.message_id)).map(m => <Fragment key={m.message_id}>
+              {state.userMessages[m.message_id] && <div className="m me" role="group" aria-label="Ваш вопрос">{state.userMessages[m.message_id]}</div>}
+              <ReplyView reply={m.reply} disabled={disabled} {...(onSupport && { onSpecialist: support })} />
+            </Fragment>)}
+            {!systemReply && currentExchange && state.userMessages[currentExchange.message_id] && <div className="m me" role="group" aria-label="Ваш вопрос">{state.userMessages[currentExchange.message_id]}</div>}
             {currentReply(false)}
             {reply.mode === 'commerce' && <div className="chips"><button className="chip" disabled={disabled} onClick={onBack}>Перейти в каталог</button></div>}
+            {state.pendingUserText && <div className="m me" role="group" aria-label="Отправляемый вопрос">{state.pendingUserText}</div>}
           </>}
           {recovery}
         </div>

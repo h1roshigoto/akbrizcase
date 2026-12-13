@@ -25,6 +25,7 @@ from app.modules.chat.mode_router import (
     mode_buttons,
 )
 from app.modules.chat.models import ChatMessage
+from app.modules.chat.projection import ChatReplyProjector, grounded_text
 from app.modules.kb.access import PUBLIC_VIEWER
 from app.modules.kb.read_service import KnowledgeReadService, SourceNotFound
 from app.modules.llm import (
@@ -66,7 +67,6 @@ class PreparedGroundedContext:
 class GroundedCandidate:
     mode: ChatMode
     model: str
-    answer: str
     cited_section_ids: list[UUID]
     cited_item_ids: list[UUID]
     needs_handoff: bool
@@ -118,7 +118,58 @@ def prepare_grounded_context(
     knowledge = KnowledgeReadService(session, PUBLIC_VIEWER)
     catalog = CatalogService(CatalogRepository(session))
 
-    kb_hits = knowledge.search(KnowledgeQuery(q=question, limit=5)).items
+    # Explicit continuation only. Never copy free text or prior responses into
+    # a provider request. Reproject the last exchange under current ACL first.
+    follow_up = question.strip().casefold().rstrip("?.!") in {
+        "подробнее",
+        "расскажите подробнее",
+        "можно подробнее",
+    }
+    if follow_up:
+        last = session.scalar(
+            select(ChatMessage).where(
+                ChatMessage.session_id == row.id,
+                ChatMessage.state_version_after == row.state_version,
+            )
+        )
+        if last is None:
+            return None
+        reply = ChatReplyProjector(session).message(
+            last, cast(ChatMode, row.mode), current=row
+        )
+        if reply.mode != row.mode or reply.resolution != "results":
+            return None
+        try:
+            kb_hits = [
+                knowledge.get_grounded_excerpt(s.section_id) for s in reply.sources
+            ]
+        except SourceNotFound:
+            return None
+        cards = reply.items
+        question = "Подробнее о выбранных материалах"
+    else:
+        kb_hits = knowledge.search(KnowledgeQuery(q=question, limit=5)).items
+        cards = (
+            catalog.items(CatalogQuery(q=question, limit=10)).items
+            if row.mode == "commerce"
+            else []
+        )
+        # Free-form input may contain names, identifiers or other private text.
+        # Only pass a literal public search term already present in the evidence.
+        public_fields = [
+            field
+            for hit in kb_hits
+            for field in (hit.excerpt, hit.source.title, hit.source.section)
+        ] + [field for card in cards for field in (card.sku, card.name)]
+        term = question.strip().casefold()
+        if (
+            not term
+            or len(term) > 1000
+            or not any(term in field.casefold() for field in public_fields)
+        ):
+            return None
+        question = term
+
     fragments = [
         GroundedFragment(
             section_id=hit.source.section_id,
@@ -130,8 +181,7 @@ def prepare_grounded_context(
 
     cat_items: list[GroundedCatalogItem] = []
     if row.mode == "commerce":
-        page = catalog.items(CatalogQuery(q=question, limit=10))
-        for card in page.items:
+        for card in cards:
             cat_items.append(
                 GroundedCatalogItem(
                     item_id=card.id,
@@ -173,7 +223,6 @@ def run_grounded_llm(
         return GroundedCandidate(
             mode=ctx.mode,
             model=client.settings.model,
-            answer=answer.answer,
             cited_section_ids=[],
             cited_item_ids=[],
             needs_handoff=True,
@@ -184,7 +233,9 @@ def run_grounded_llm(
     if any(iid not in ctx.allowed_item_ids for iid in answer.cited_item_ids):
         return None
 
-    if ctx.mode == "knowledge" and not 1 <= len(answer.cited_section_ids) <= 5:
+    if ctx.mode == "knowledge" and (
+        answer.cited_item_ids or not 1 <= len(answer.cited_section_ids) <= 5
+    ):
         return None
     if ctx.mode == "commerce" and (
         len(answer.cited_item_ids) > 10
@@ -196,7 +247,6 @@ def run_grounded_llm(
     return GroundedCandidate(
         mode=ctx.mode,
         model=client.settings.model,
-        answer=answer.answer,
         cited_section_ids=answer.cited_section_ids,
         cited_item_ids=answer.cited_item_ids,
         needs_handoff=False,
@@ -217,10 +267,12 @@ def materialize_grounded_reply(
 
     try:
         sources: list[SourceRef] = []
+        excerpts: list[str] = []
         doc_actions: list[ChatAction] = []
         for sid in candidate.cited_section_ids:
-            hit = knowledge.get_excerpt(sid)
+            hit = knowledge.get_grounded_excerpt(sid)
             sources.append(hit.source)
+            excerpts.append(hit.excerpt)
             doc_actions.append(
                 actions_validator.validate(
                     OpenDocumentAction(type="open_document", payload=hit.source)
@@ -259,7 +311,7 @@ def materialize_grounded_reply(
     )
     reply = ChatReply(
         mode=candidate.mode,
-        text=candidate.answer,
+        text=grounded_text(excerpts, has_items=bool(cards)),
         buttons=mode_buttons(),
         sources=sources,
         items=cards,

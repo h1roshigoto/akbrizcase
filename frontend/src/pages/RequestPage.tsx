@@ -65,7 +65,7 @@ function CatalogChanges({
   ) : null
 }
 
-function Receipt({ receipt }: { receipt: OrderReceipt }) {
+function Receipt({ receipt, isSupport }: { receipt: OrderReceipt; isSupport: boolean }) {
   const amount = (v: OrderReceipt['items_total']) =>
     v === null ? 'Уточняется' : `${formatPrice(v)} RUB`
   return (
@@ -75,27 +75,31 @@ function Receipt({ receipt }: { receipt: OrderReceipt }) {
       <dl className="request-totals">
         <dt>Начальный статус</dt>
         <dd>{receipt.status}</dd>
-        <dt>Известная часть стоимости</dt>
-        <dd>{amount(receipt.known_subtotal)}</dd>
-        <dt>Стоимость всех позиций</dt>
-        <dd>{amount(receipt.items_total)}</dd>
-        <dt>Доставка</dt>
-        <dd>
-          {receipt.delivery_status === 'not_required'
-            ? 'Не требуется'
-            : 'Требует расчёта'}
-        </dd>
-        <dt>Стоимость доставки</dt>
-        <dd>{amount(receipt.delivery_cost)}</dd>
-        <dt>Общая сумма</dt>
-        <dd>{amount(receipt.total_amount)}</dd>
-        <dt>Валюта</dt>
-        <dd>{receipt.currency}</dd>
+        {!isSupport && (
+          <>
+            <dt>Известная часть стоимости</dt>
+            <dd>{amount(receipt.known_subtotal)}</dd>
+            <dt>Стоимость всех позиций</dt>
+            <dd>{amount(receipt.items_total)}</dd>
+            <dt>Доставка</dt>
+            <dd>
+              {receipt.delivery_status === 'not_required'
+                ? 'Не требуется'
+                : 'Требует расчёта'}
+            </dd>
+            <dt>Стоимость доставки</dt>
+            <dd>{amount(receipt.delivery_cost)}</dd>
+            <dt>Общая сумма</dt>
+            <dd>{amount(receipt.total_amount)}</dd>
+            <dt>Валюта</dt>
+            <dd>{receipt.currency}</dd>
+          </>
+        )}
       </dl>
       <p>
-        Суммы предварительные. Неизвестные цены и доставку уточнит менеджер.
-        Подтверждение заявки не означает заключение договора, выставление счёта,
-        оплату или гарантированную цену доставки.
+        {isSupport
+          ? 'Обращение зарегистрировано в системе. Технический специалист свяжется с вами по указанным контактам.'
+          : 'Суммы предварительные. Неизвестные цены и доставку уточнит менеджер. Подтверждение заявки не означает заключение договора, выставление счёта, оплату или гарантированную цену доставки.'}
       </p>
     </section>
   )
@@ -275,6 +279,8 @@ export function RequestPage({
   let subtotal = 0n
   let unknown = 0
   let shipping = false
+  let hasProducts = false
+  let hasServices = false
   let needsReview = false
   let unavailable = false
   for (const row of isSupport ? [] : selection.items) {
@@ -282,11 +288,19 @@ export function RequestPage({
     const item = detail?.item
     if (!item) unavailable = true
     if (item && item.revision !== row.revision) needsReview = true
+    if (item?.kind === 'product') hasProducts = true
+    if (item?.kind === 'service') hasServices = true
     if (item?.price_mode === 'fixed' && item.price !== null)
       subtotal += toKopecks(item.price) * BigInt(row.qty)
     else unknown++
     shipping ||= item?.requires_shipping ?? false
   }
+  const subtotalLabel =
+    hasServices && !hasProducts
+      ? 'Итого за услуги:'
+      : hasServices && hasProducts
+        ? 'Итого за позиции:'
+        : 'Итого за детали:'
   const comment = deliveryComment(values.comment, address, shipping)
   const addressProblem = shipping ? addressError(address) : undefined
   const errors = validateForm(
@@ -365,22 +379,24 @@ export function RequestPage({
     return (
       <main className="wrap request-shell" ref={anchor} tabIndex={-1}>
         {submission.succeededFor(isSupport ? 'support' : 'commercial') ? (
-          <Receipt receipt={state.receipt} />
+          <Receipt receipt={state.receipt} isSupport={isSupport} />
         ) : (
           <p role="status">
             Предыдущая заявка успешно сохранена. Новая заявка ещё не создана.
           </p>
         )}
-        {onNew && (
-          <button className="primary-button" onClick={onNew}>
-            {isSupport
-              ? 'Начать новое независимое обращение с сайта'
-              : 'Начать новую коммерческую заявку'}
+        <div className="request-actions">
+          {onNew && (
+            <button className="btn primary-button" onClick={onNew}>
+              {isSupport
+                ? 'Начать новое независимое обращение с сайта'
+                : 'Начать новую коммерческую заявку'}
+            </button>
+          )}
+          <button className="btn ghost secondary-button" onClick={onBack}>
+            Вернуться в каталог
           </button>
-        )}
-        <button className="secondary-button" onClick={onBack}>
-          Вернуться в каталог
-        </button>
+        </div>
       </main>
     )
   const notices = <>
@@ -582,26 +598,32 @@ export function RequestPage({
               </p>
             )}
           </fieldset>}
-          {!isSupport && <section aria-label="Данные для отправки">
-            <h2>Проверьте данные заявки</h2>
-            <p>{values.organization_name} · {values.name}</p>
-            <p>{values.phone} · {values.email}</p>
-            {shipping && values.city && <p>Город доставки: {values.city}</p>}
-            {comment && <p className="consent-text">{comment}</p>}
-            {details.status === 'success' && selection.items.length > 0 && <ul aria-label="Позиции к подтверждению">
-              {selection.items.map((row) => {
-                const item = details.data.find((detail) => detail.id === row.item_id)?.item
-                return <li key={row.item_id}>{item
-                  ? `${item.name} · ${item.sku} · ${row.qty} ${item.unit} · ${item.price === null ? 'Цена по запросу' : formatPrice(item.price) + ' RUB за ' + item.unit}`
-                  : 'Позиция недоступна'}</li>
-              })}
-            </ul>}
-            {selection.items.length > 0 && details.status === 'success' && <p>Известная часть стоимости: {formatKopecks(subtotal)} RUB</p>}
-            {!selection.items.length && <p role="alert">Добавьте позиции из каталога, чтобы оформить коммерческую заявку.</p>}
-            {!touched && errors.city && <p role="alert">{errors.city}</p>}
-            {touched && Object.values(errors).map((error) => <p key={error} role="alert">{error}</p>)}
-            {addressProblem && <p role="alert">{addressProblem}</p>}
-          </section>}
+          {!isSupport && (() => {
+            const identityLine = [values.organization_name.trim(), values.name.trim()].filter(Boolean).join(' · ')
+            const contactLine = [values.phone.trim(), values.email.trim()].filter(Boolean).join(' · ')
+            return (
+              <section aria-label="Данные для отправки">
+                <h2>Проверьте данные заявки</h2>
+                {identityLine && <p>{identityLine}</p>}
+                {contactLine && <p>{contactLine}</p>}
+                {shipping && values.city && <p>Город доставки: {values.city}</p>}
+                {comment && <p className="consent-text">{comment}</p>}
+                {details.status === 'success' && selection.items.length > 0 && <ul aria-label="Позиции к подтверждению">
+                  {selection.items.map((row) => {
+                    const item = details.data.find((detail) => detail.id === row.item_id)?.item
+                    return <li key={row.item_id}>{item
+                      ? `${item.name} · ${item.sku} · ${row.qty} ${item.unit} · ${item.price === null ? 'Цена по запросу' : formatPrice(item.price) + ' RUB за ' + item.unit}`
+                      : 'Позиция недоступна'}</li>
+                  })}
+                </ul>}
+                {selection.items.length > 0 && details.status === 'success' && <p>Известная часть стоимости: {formatKopecks(subtotal)} RUB</p>}
+                {!selection.items.length && <p role="alert">Добавьте позиции из каталога, чтобы оформить коммерческую заявку. <button type="button" className="text-button" onClick={() => { closeReview(); onBack() }}>Перейти в каталог</button></p>}
+                {!touched && errors.city && <p role="alert">{errors.city}</p>}
+                {touched && Object.values(errors).map((error) => <p key={error} role="alert">{error}</p>)}
+                {addressProblem && <p role="alert">{addressProblem}</p>}
+              </section>
+            )
+          })()}
           <section aria-label="Политика до отправки">
             <a href="/privacy-policy" target="_blank" rel="noopener noreferrer">
               Открыть политику обработки персональных данных
@@ -721,7 +743,7 @@ export function RequestPage({
     <main className="wrap request-shell" ref={anchor} tabIndex={-1}>
       <div className="wrap pg">
         <h1 id="support-title">Обращение к специалисту</h1>
-        <p className="lead">Заполните данные учреждения. После отправки мы пришлём счёт или коммерческое предложение.</p>
+        <p className="lead">Опишите неисправность и оставьте контакты — специалист свяжется с вами для консультации и подбора решения.</p>
       </div>
       <section className="reqgrid" aria-labelledby="support-title">
         <div className="panel form r">{notices}{reviewForm}</div>
@@ -842,7 +864,7 @@ export function RequestPage({
             )}
             {details.status === 'success' && !unavailable && (
               <>
-                <p className="total">Итого за детали: <b>{formatKopecks(subtotal)} RUB</b></p>
+                <p className="total">{subtotalLabel} <b>{formatKopecks(subtotal)} RUB</b></p>
                 {unknown > 0 && <p className="tip">Позиций без известной цены: {unknown}. Полная стоимость позиций уточняется.</p>}
                 {shipping && <p className="tip">Требуется доставка. Стоимость доставки и общая сумма уточняются менеджером.</p>}
               </>
@@ -852,8 +874,14 @@ export function RequestPage({
             </section>
             <section className="panel">
               <h3>Доставка СДЭК</h3>
-              <DeliveryEstimate value={values.city} disabled={!editing} onChange={(city) => setField('city', city)} fieldId="c2" />
-              <p className="tip calc-note">Итоговая цена и условия оплаты согласуются после отправки заявки.</p>
+              {details.status === 'success' && selection.items.length > 0 && !unavailable && !shipping ? (
+                <p className="tip">Для выбранных позиций доставка СДЭК не требуется.</p>
+              ) : (
+                <>
+                  <DeliveryEstimate value={values.city} disabled={!editing} onChange={(city) => setField('city', city)} fieldId="c2" />
+                  <p className="tip calc-note">Итоговая цена и условия оплаты согласуются после отправки заявки.</p>
+                </>
+              )}
             </section>
           </aside>
         </div>

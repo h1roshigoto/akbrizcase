@@ -54,6 +54,19 @@ def begin_projection_read(session: Session) -> None:
     session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
 
 
+def grounded_text(excerpts: list[str], *, has_items: bool) -> str:
+    """Only live public evidence may supply facts, including on legacy replays."""
+    parts = ["Источники подобраны с помощью GigaChat."]
+    if excerpts:
+        parts.append("Цитаты из опубликованных материалов (не диагноз):")
+        parts.extend(f"[{i}] {text}" for i, text in enumerate(excerpts, 1))
+    if has_items:
+        parts.append(
+            "Цены указаны в актуальных карточках. Применимость уточните у специалиста."
+        )
+    return "\n\n".join(parts)
+
+
 def safe_reply(mode: ChatMode) -> ChatReply:
     return ChatReply(
         mode=mode,
@@ -221,7 +234,7 @@ class ChatReplyProjector:
         expected_digest = grounded_digest(mode, saved.text, section_ids, item_ids)
         if envelope.llm_grounded.content_digest != expected_digest:
             return safe_reply(mode)
-        if mode == "knowledge" and not 1 <= len(saved.sources) <= 5:
+        if mode == "knowledge" and (saved.items or not 1 <= len(saved.sources) <= 5):
             return safe_reply(mode)
         if mode == "commerce" and (
             len(saved.items) > 10
@@ -230,7 +243,9 @@ class ChatReplyProjector:
         ):
             return safe_reply(mode)
 
-        hits = [self.knowledge.get_excerpt(s.section_id) for s in saved.sources]
+        hits = [
+            self.knowledge.get_grounded_excerpt(s.section_id) for s in saved.sources
+        ]
         for old, hit in zip(saved.sources, hits, strict=True):
             if (old.document_id, old.document_version_id) != (
                 hit.source.document_id,
@@ -255,7 +270,7 @@ class ChatReplyProjector:
         )
         return ChatReply(
             mode=mode,
-            text=saved.text,
+            text=grounded_text([hit.excerpt for hit in hits], has_items=bool(cards)),
             buttons=mode_buttons(),
             sources=sources,
             items=cards,
