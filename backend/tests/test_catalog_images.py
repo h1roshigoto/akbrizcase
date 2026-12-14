@@ -9,6 +9,7 @@ import struct
 import zlib
 from pathlib import Path
 
+import PIL
 import pytest
 from PIL import Image, PngImagePlugin
 from pytest import MonkeyPatch
@@ -518,7 +519,7 @@ def test_rescan_quarantines_newly_detected_infected_image(
 
     assert (images.root / "images/verified" / threat.image_key).is_file()
     assert not (images.root / "images/receipts" / threat.image_key).exists()
-    assert (images.root / "images/quarantine" / f"{threat.image_key}.revoked").is_file()
+    assert (images.root / "images/revoked" / threat.image_key).is_file()
     with pytest.raises(FileRejected):
         with images.prepare(threat.image_key):
             pytest.fail("quarantined image must never prepare")
@@ -692,12 +693,14 @@ def test_rescan_uses_admission_and_handles_pipeline_busy(
     images: ImagePipeline, monkeypatch: MonkeyPatch
 ) -> None:
     images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
-    admission = FileAdmission(images.root, max_concurrent=1, wait_timeout=0.05)
-    monkeypatch.setattr(images, "admission", admission)
+    heavy = FileAdmission(
+        images.root, max_concurrent=1, wait_timeout=0.05, lock_area="heavy_locks"
+    )
+    monkeypatch.setattr(images, "heavy_admission", heavy)
     monkeypatch.setattr(
         ImagePipeline, "from_environment", classmethod(lambda cls: images)
     )
-    with admission.acquire():
+    with heavy.acquire():
         report = rescan_verified_images(images, quarantine_failed=True)
         assert report.ok is False
         assert report.scanner_error == "PIPELINE_BUSY"
@@ -754,3 +757,97 @@ def test_rescan_state_persistence_if_needed_and_freshness_check(
     assert rescan_module.main(["--if-needed", "--redecode"]) == 0
     reverified = json.loads(capsys.readouterr().out)
     assert reverified["skipped"] is False and reverified["scanned"] == 1
+
+
+def test_rescan_triggers_after_engine_or_pillow_or_policy_upgrade(
+    images: ImagePipeline,
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        ImagePipeline, "from_environment", classmethod(lambda cls: images)
+    )
+    images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    assert rescan_module.main(["--if-needed", "--redecode"]) == 0
+    baseline = json.loads(capsys.readouterr().out)
+    assert baseline["ok"] is True and baseline["skipped"] is False
+    assert rescan_module.main(["--check-freshness"]) == 0
+    capsys.readouterr()
+
+    with monkeypatch.context() as engine_upgrade:
+        engine_upgrade.setattr(
+            rescan_module,
+            "_runtime_versions",
+            lambda: ("ClamAV 1.4.7", PIL.__version__, "r05-v1"),
+        )
+        assert rescan_module.main(["--check-freshness"]) == 2
+        engine_check = json.loads(capsys.readouterr().out)
+        assert engine_check["ok"] is False
+        assert engine_check["reason"] == "ENGINE_CHANGED"
+        assert rescan_module.main(["--if-needed"]) == 0
+        engine_rescan = json.loads(capsys.readouterr().out)
+        assert engine_rescan["skipped"] is False
+        assert engine_rescan["clamav_version"] == "ClamAV 1.4.7"
+
+    with monkeypatch.context() as policy_upgrade:
+        policy_upgrade.setattr(
+            rescan_module,
+            "_runtime_versions",
+            lambda: ("ClamAV 1.4.7", PIL.__version__, "r05-v2"),
+        )
+        assert rescan_module.main(["--check-freshness"]) == 2
+        policy_check = json.loads(capsys.readouterr().out)
+        assert policy_check["ok"] is False
+        assert policy_check["reason"] == "POLICY_CHANGED"
+        redecode_calls = 0
+        real_parser = run_parser
+
+        def count_parser(*args: object, **kwargs: object) -> bytes:
+            nonlocal redecode_calls
+            redecode_calls += 1
+            return real_parser(*args, **kwargs)  # type: ignore[arg-type]
+
+        policy_upgrade.setattr(rescan_module, "run_parser", count_parser)
+        assert rescan_module.main(["--if-needed"]) == 0
+        policy_rescan = json.loads(capsys.readouterr().out)
+        assert policy_rescan["skipped"] is False and redecode_calls == 1
+
+
+def test_rescan_clears_fresh_state_after_failed_run(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    first = rescan_verified_images(images, if_needed=True, redecode=True)
+    assert first.ok is True
+    assert (images.root / "images/rescan_state.json").is_file()
+
+    def broken_parser(*args: object, **kwargs: object) -> bytes:
+        raise FileRejected("PARSER_REJECTED")
+
+    monkeypatch.setattr(rescan_module, "run_parser", broken_parser)
+    failed = rescan_verified_images(images, redecode=True, quarantine_failed=False)
+    assert failed.ok is False and failed.failed == 1
+    assert not (images.root / "images/rescan_state.json").exists()
+    assert check_rescan_freshness(images)["reason"] == "RESCAN_REQUIRED"
+    assert (images.root / "images/receipts" / accepted.image_key).is_file()
+
+
+def test_rescan_heavy_admission_does_not_block_lightweight_prepare(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    heavy = FileAdmission(
+        images.root, max_concurrent=1, wait_timeout=0.05, lock_area="heavy_locks"
+    )
+    light = FileAdmission(
+        images.root, max_concurrent=1, wait_timeout=0.05, lock_area="locks"
+    )
+    monkeypatch.setattr(images, "heavy_admission", heavy)
+    monkeypatch.setattr(images, "admission", light)
+
+    with heavy.acquire():
+        with images.prepare(accepted.image_key) as (metadata, _):
+            assert metadata == accepted
+        blocked_rescan = rescan_verified_images(images)
+        assert blocked_rescan.ok is False
+        assert blocked_rescan.scanner_error == "PIPELINE_BUSY"

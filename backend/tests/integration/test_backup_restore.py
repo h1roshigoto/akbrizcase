@@ -1,5 +1,6 @@
 """Dedicated PG16 encrypted backup -> new PG16/files drill, wholly synthetic."""
 
+import hashlib
 import hmac
 import io
 import json
@@ -42,9 +43,11 @@ from app.core.db import SCHEMA_REVISION, Database, DatabaseSettings
 from app.core.db_types import utc_now
 from app.core.staff import bootstrap_admin
 from app.core.staff_models import StaffSession
-from app.core.staff_sessions import token_hash
+from app.core.staff_sessions import resolve_session, token_hash
 from app.main import app
+from app.modules.catalog.image_service import CatalogImageService
 from app.modules.catalog.images.pipeline import ImagePipeline
+from app.modules.catalog.images.rescan import rescan_verified_images
 from app.modules.catalog.models import CatalogItem
 from app.modules.catalog.router import image_pipeline
 from app.modules.chat.models import ChatMessage, ChatSession
@@ -181,6 +184,13 @@ def test_encrypted_clean_restore(
         )
         assert item is not None
         item_id = item.id
+        revoked_item = session.scalar(
+            select(CatalogItem).where(
+                CatalogItem.status == "published", CatalogItem.id != item_id
+            )
+        )
+        assert revoked_item is not None
+        revoked_item_id = revoked_item.id
     previous = images.accept(
         io.BytesIO(picture(color="gray")), filename="synthetic.png", mime="image/png"
     )
@@ -193,6 +203,24 @@ def test_encrypted_clean_restore(
     accepted = images.accept(
         io.BytesIO(picture()), filename="synthetic.png", mime="image/png"
     )
+    revoked_img = images.accept(
+        io.BytesIO(picture(color="green")), filename="revoked.png", mime="image/png"
+    )
+    revoked_bytes = (root / "images/verified" / revoked_img.image_key).read_bytes()
+    revoked_etag = f'"{hashlib.sha256(revoked_bytes).hexdigest()}"'
+    threat_sigs = tmp_path / "revoked-signatures"
+    threat_sigs.mkdir()
+    needle = revoked_bytes[len(revoked_bytes) // 2 : len(revoked_bytes) // 2 + 16]
+    (threat_sigs / "test.ndb").write_text(
+        f"Synthetic.Backup.Test:0:*:53594e5448494e464543544544\n"
+        f"R05.Backup.Revoked:0:*:{needle.hex()}\n"
+    )
+    quarantine_report = rescan_verified_images(
+        ImagePipeline(root, _scanner=SyntheticClamAV(threat_sigs)),
+        keys=[revoked_img.image_key],
+        quarantine_failed=True,
+    )
+    assert quarantine_report.quarantined == 1
     replacement = images.accept(
         io.BytesIO(picture(color="blue")), filename="synthetic.png", mime="image/png"
     )
@@ -201,6 +229,11 @@ def test_encrypted_clean_restore(
             update(CatalogItem)
             .where(CatalogItem.id == item_id)
             .values(image_key=accepted.image_key)
+        )
+        session.execute(
+            update(CatalogItem)
+            .where(CatalogItem.id == revoked_item_id)
+            .values(image_key=revoked_img.image_key)
         )
     doc_rows = []
     for visibility, status in (
@@ -346,7 +379,10 @@ def test_encrypted_clean_restore(
         assert issued_after_backup == manifest.sequence_floor + 1
     assert finished.is_set()
     decoded, dump_bytes, files = unseal(ciphertext, str(identity))
-    assert decoded == manifest and len(files) == 10
+    assert decoded == manifest and len(files) == 11
+    assert f"images/revoked/{revoked_img.image_key}" in files
+    assert f"images/verified/{revoked_img.image_key}" not in files
+    assert f"images/receipts/{revoked_img.image_key}" not in files
     assert not any(
         "quarantine" in path or replacement.image_key in path for path in files
     )
@@ -812,6 +848,53 @@ def test_encrypted_clean_restore(
                         f"/api/v1/catalog/items/{item_id}/image/{replacement.image_key}"
                     ).status_code
                     == 404
+                )
+                revoked_get = client.get(
+                    f"/api/v1/catalog/items/{revoked_item_id}/image/{revoked_img.image_key}"
+                )
+                assert revoked_get.status_code == 404
+                assert revoked_get.headers["cache-control"] == "no-store"
+                revoked_304 = client.get(
+                    f"/api/v1/catalog/items/{revoked_item_id}/image/{revoked_img.image_key}",
+                    headers={"If-None-Match": revoked_etag},
+                )
+                assert revoked_304.status_code == 404
+                assert revoked_304.headers["cache-control"] == "no-store"
+                assert (
+                    target_files / "images/revoked" / revoked_img.image_key
+                ).is_file()
+                assert not (
+                    target_files / "images/verified" / revoked_img.image_key
+                ).exists()
+                restored_images = ImagePipeline(target_files, _scanner=scanner)
+                post_restore = rescan_verified_images(
+                    restored_images,
+                    redecode=True,
+                    quarantine_failed=True,
+                    if_needed=True,
+                )
+                assert post_restore.ok is True
+                assert post_restore.clean == 1
+                assert post_restore.already_revoked == 1
+                with target_runtime.unit_of_work() as session:
+                    restored_identity = resolve_session(session, "b" * 64)
+                    assert restored_identity is not None
+                    revoked_row = session.get(CatalogItem, revoked_item_id)
+                    assert revoked_row is not None
+                    replaced_after_restore = CatalogImageService(
+                        session, restored_identity, restored_images
+                    ).replace(
+                        revoked_row.id,
+                        revoked_row.revision,
+                        io.BytesIO(picture(color="red")),
+                        filename="clean-after-restore.png",
+                        mime="image/png",
+                    )
+                assert (
+                    client.get(
+                        f"/api/v1/catalog/items/{revoked_item_id}/image/{replaced_after_restore.image_key}"
+                    ).status_code
+                    == 200
                 )
                 for document_id, version_id, visibility, status in doc_rows:
                     response = client.get(

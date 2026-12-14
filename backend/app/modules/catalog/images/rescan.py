@@ -1,5 +1,6 @@
 """Event-driven ClamAV and decoder re-verification for verified catalog images."""
 
+import fcntl
 import json
 import os
 import stat
@@ -8,6 +9,8 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+
+from PIL import __version__ as PILLOW_VERSION
 
 from app.core.cli import SafeParser
 from app.modules.catalog.images.pipeline import (
@@ -18,9 +21,12 @@ from app.modules.catalog.images.pipeline import (
 )
 from app.modules.kb.files import storage
 from app.modules.kb.files.process import FileRejected
-from app.modules.kb.files.sandbox import run_parser, sealed_snapshot
+from app.modules.kb.files.sandbox import run_parser, run_tool, sealed_snapshot
+from app.modules.kb.files.scanner import SCAN_LIMITS
 
 DEFAULT_MAX_AGE_HOURS = 24
+POLICY_VERSION = "r05-v1"
+RESCAN_LOCK_FILENAME = "rescan.lock"
 STATE_FILENAME = "rescan_state.json"
 
 # PARSER_REJECTED is intentionally excluded: run_parser maps any non-zero exit
@@ -63,6 +69,9 @@ class RescanState:
     completed_at: int
     database_version: str
     signatures_at: int
+    clamav_version: str
+    pillow_version: str
+    policy_version: str
     redecoded: bool
     scanned: int
     clean: int
@@ -73,6 +82,9 @@ class RescanState:
             "completed_at": self.completed_at,
             "database_version": self.database_version,
             "signatures_at": self.signatures_at,
+            "clamav_version": self.clamav_version,
+            "pillow_version": self.pillow_version,
+            "policy_version": self.policy_version,
             "redecoded": self.redecoded,
             "scanned": self.scanned,
             "clean": self.clean,
@@ -94,6 +106,9 @@ class RescanReport:
     failures: tuple[RescanFailure, ...]
     skipped: bool = False
     completed_at: int | None = None
+    clamav_version: str | None = None
+    pillow_version: str | None = None
+    policy_version: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -101,6 +116,9 @@ class RescanReport:
             "scanner_error": self.scanner_error,
             "database_version": self.database_version,
             "signatures_at": self.signatures_at,
+            "clamav_version": self.clamav_version,
+            "pillow_version": self.pillow_version,
+            "policy_version": self.policy_version,
             "scanned": self.scanned,
             "clean": self.clean,
             "already_revoked": self.already_revoked,
@@ -119,6 +137,17 @@ class RescanReport:
         }
 
 
+def _runtime_versions() -> tuple[str, str, str]:
+    raw = run_tool(["/usr/bin/clamscan", "--version"], fds=(), limits=SCAN_LIMITS)
+    line = raw.decode("ascii", errors="ignore").strip().splitlines()[0]
+    engine = line.split("/", 1)[0].strip()
+    if not engine or not engine.startswith("ClamAV "):
+        raise FileRejected("SCANNER_FAILURE")
+    if not PILLOW_VERSION:
+        raise FileRejected("SCANNER_FAILURE")
+    return engine, PILLOW_VERSION, POLICY_VERSION
+
+
 @contextmanager
 def _open_images_area(pipeline: ImagePipeline) -> Iterator[int]:
     descriptors: list[int] = []
@@ -131,6 +160,38 @@ def _open_images_area(pipeline: ImagePipeline) -> Iterator[int]:
     finally:
         for descriptor in reversed(descriptors):
             os.close(descriptor)
+
+
+@contextmanager
+def _rescan_lock(images_fd: int) -> Iterator[None]:
+    try:
+        descriptor = os.open(
+            RESCAN_LOCK_FILENAME,
+            os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+            dir_fd=images_fd,
+        )
+    except OSError:
+        raise FileRejected("STORAGE_FAILURE") from None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise FileRejected("STORAGE_FILE")
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise FileRejected("PIPELINE_BUSY") from None
+        except OSError:
+            raise FileRejected("STORAGE_FAILURE") from None
+        try:
+            yield
+        finally:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        os.close(descriptor)
 
 
 def _read_rescan_state(images_fd: int) -> RescanState | None:
@@ -162,6 +223,9 @@ def _read_rescan_state(images_fd: int) -> RescanState | None:
         "completed_at",
         "database_version",
         "signatures_at",
+        "clamav_version",
+        "pillow_version",
+        "policy_version",
         "redecoded",
         "scanned",
         "clean",
@@ -171,6 +235,9 @@ def _read_rescan_state(images_fd: int) -> RescanState | None:
     completed_at = parsed["completed_at"]
     database_version = parsed["database_version"]
     signatures_at = parsed["signatures_at"]
+    clamav_version = parsed["clamav_version"]
+    pillow_version = parsed["pillow_version"]
+    policy_version = parsed["policy_version"]
     redecoded = parsed["redecoded"]
     scanned = parsed["scanned"]
     clean = parsed["clean"]
@@ -184,6 +251,12 @@ def _read_rescan_state(images_fd: int) -> RescanState | None:
         or signatures_at <= 0
         or not isinstance(database_version, str)
         or not database_version.strip()
+        or not isinstance(clamav_version, str)
+        or not clamav_version.strip()
+        or not isinstance(pillow_version, str)
+        or not pillow_version.strip()
+        or not isinstance(policy_version, str)
+        or not policy_version.strip()
         or not isinstance(redecoded, bool)
         or not isinstance(scanned, int)
         or isinstance(scanned, bool)
@@ -200,6 +273,9 @@ def _read_rescan_state(images_fd: int) -> RescanState | None:
         completed_at=completed_at,
         database_version=database_version,
         signatures_at=signatures_at,
+        clamav_version=clamav_version,
+        pillow_version=pillow_version,
+        policy_version=policy_version,
         redecoded=redecoded,
         scanned=scanned,
         clean=clean,
@@ -233,11 +309,22 @@ def _write_rescan_state(images_fd: int, state: RescanState) -> None:
         raise
 
 
+def _clear_rescan_state(images_fd: int) -> None:
+    try:
+        os.unlink(STATE_FILENAME, dir_fd=images_fd)
+    except FileNotFoundError:
+        return
+    os.fsync(images_fd)
+
+
 def _state_is_fresh(
     state: RescanState | None,
     *,
     expected_version: str,
     expected_signatures_at: int,
+    expected_clamav: str,
+    expected_pillow: str,
+    expected_policy: str,
     require_redecode: bool,
     max_age_hours: int,
     now: int | None = None,
@@ -249,6 +336,12 @@ def _state_is_fresh(
         expected_signatures_at,
     ):
         return False
+    if (
+        state.clamav_version,
+        state.pillow_version,
+        state.policy_version,
+    ) != (expected_clamav, expected_pillow, expected_policy):
+        return False
     if require_redecode and not state.redecoded:
         return False
     current_time = int(datetime.now(UTC).timestamp()) if now is None else now
@@ -256,20 +349,20 @@ def _state_is_fresh(
     return 0 <= age <= max_age_hours * 3600
 
 
-def _revoke_receipt(quarantine_fd: int, receipts_fd: int, key: str) -> bool:
-    """Revoke read access by moving the receipt out while keeping verified bytes."""
+def _revoke_receipt(revoked_fd: int, receipts_fd: int, key: str) -> bool:
+    """Revoke read access by moving receipt to images/revoked as a tombstone."""
     valid_key(key)
     try:
         os.replace(
             key,
-            f"{key}.revoked",
+            key,
             src_dir_fd=receipts_fd,
-            dst_dir_fd=quarantine_fd,
+            dst_dir_fd=revoked_fd,
         )
     except FileNotFoundError:
         return False
     os.fsync(receipts_fd)
-    os.fsync(quarantine_fd)
+    os.fsync(revoked_fd)
     return True
 
 
@@ -284,6 +377,7 @@ def _run_rescan_once(
 ) -> RescanReport:
     try:
         expected_version, expected_signatures_at = pipeline.scanner._database()
+        clamav_version, pillow_version, policy_version = _runtime_versions()
     except FileRejected as exc:
         return RescanReport(
             ok=False,
@@ -297,7 +391,7 @@ def _run_rescan_once(
             quarantined=0,
             failures=(),
         )
-    except OSError:
+    except (OSError, IndexError):
         return RescanReport(
             ok=False,
             scanner_error="SIGNATURES_UNAVAILABLE",
@@ -311,6 +405,7 @@ def _run_rescan_once(
             failures=(),
         )
 
+    effective_redecode = redecode
     if if_needed and keys is None:
         try:
             with _open_images_area(pipeline) as images_fd:
@@ -321,6 +416,9 @@ def _run_rescan_once(
             existing,
             expected_version=expected_version,
             expected_signatures_at=expected_signatures_at,
+            expected_clamav=clamav_version,
+            expected_pillow=pillow_version,
+            expected_policy=policy_version,
             require_redecode=redecode,
             max_age_hours=max_age_hours,
         ):
@@ -337,17 +435,36 @@ def _run_rescan_once(
                 failures=(),
                 skipped=True,
                 completed_at=existing.completed_at,
+                clamav_version=clamav_version,
+                pillow_version=pillow_version,
+                policy_version=policy_version,
             )
+        if existing is not None and (
+            existing.pillow_version != pillow_version
+            or existing.policy_version != policy_version
+        ):
+            # Pillow or policy updates require re-verifying decoded image structure.
+            effective_redecode = True
 
     try:
-        with pipeline._areas() as (quarantine, verified, receipts):
-            target_keys = sorted(os.listdir(verified)) if keys is None else keys
+        with (
+            _open_images_area(pipeline) as images_fd,
+            _rescan_lock(images_fd),
+            pipeline._areas() as (_quarantine, verified, receipts),
+            pipeline._open_revoked_area() as revoked,
+        ):
+            verified_keys = sorted(os.listdir(verified)) if keys is None else keys
+            revoked_only_keys = (
+                [k for k in sorted(os.listdir(revoked)) if k not in set(verified_keys)]
+                if keys is None
+                else []
+            )
             scanned = 0
             clean = 0
             already_revoked = 0
             quarantined_count = 0
             failures: list[RescanFailure] = []
-            for key in target_keys:
+            for key in revoked_only_keys:
                 try:
                     valid_key(key)
                 except FileRejected as exc:
@@ -356,12 +473,32 @@ def _run_rescan_once(
                         RescanFailure(image_key=key, reason=exc.code, quarantined=False)
                     )
                     continue
-                if _revoked_in_areas(quarantine, receipts, key):
+                if _revoked_in_areas(revoked, receipts, key):
+                    already_revoked += 1
+                else:
+                    scanned += 1
+                    failures.append(
+                        RescanFailure(
+                            image_key=key,
+                            reason="EVIDENCE_INVALID",
+                            quarantined=False,
+                        )
+                    )
+            for key in verified_keys:
+                try:
+                    valid_key(key)
+                except FileRejected as exc:
+                    scanned += 1
+                    failures.append(
+                        RescanFailure(image_key=key, reason=exc.code, quarantined=False)
+                    )
+                    continue
+                if _revoked_in_areas(revoked, receipts, key):
                     already_revoked += 1
                     continue
                 scanned += 1
                 try:
-                    with pipeline.admission.acquire():
+                    with pipeline.heavy_admission.acquire():
                         _metadata, data = pipeline._checked(verified, receipts, key)
                         descriptor = sealed_snapshot(data)
                         del data
@@ -372,7 +509,7 @@ def _run_rescan_once(
                                 expected_signatures_at,
                             ):
                                 raise FileRejected("SIGNATURES_CHANGED")
-                            if redecode:
+                            if effective_redecode:
                                 run_parser(
                                     descriptor, "image-check", limits=IMAGE_LIMITS
                                 )
@@ -391,10 +528,13 @@ def _run_rescan_once(
                             failed=len(failures),
                             quarantined=quarantined_count,
                             failures=tuple(failures),
+                            clamav_version=clamav_version,
+                            pillow_version=pillow_version,
+                            policy_version=policy_version,
                         )
                     quarantined = False
                     if quarantine_failed and exc.code in QUARANTINABLE_REASONS:
-                        quarantined = _revoke_receipt(quarantine, receipts, key)
+                        quarantined = _revoke_receipt(revoked, receipts, key)
                         if quarantined:
                             quarantined_count += 1
                     failures.append(
@@ -414,6 +554,8 @@ def _run_rescan_once(
                     )
                 else:
                     clean += 1
+            if keys is None and failures:
+                _clear_rescan_state(images_fd)
     except FileRejected as exc:
         return RescanReport(
             ok=False,
@@ -426,6 +568,9 @@ def _run_rescan_once(
             failed=0,
             quarantined=0,
             failures=(),
+            clamav_version=clamav_version,
+            pillow_version=pillow_version,
+            policy_version=policy_version,
         )
     except OSError:
         return RescanReport(
@@ -439,12 +584,16 @@ def _run_rescan_once(
             failed=0,
             quarantined=0,
             failures=(),
+            clamav_version=clamav_version,
+            pillow_version=pillow_version,
+            policy_version=policy_version,
         )
 
     completed_at: int | None = None
     if len(failures) == 0 and keys is None:
         try:
             end_generation = pipeline.scanner._database()
+            end_runtime = _runtime_versions()
         except FileRejected as exc:
             return RescanReport(
                 ok=False,
@@ -457,8 +606,11 @@ def _run_rescan_once(
                 failed=0,
                 quarantined=quarantined_count,
                 failures=(),
+                clamav_version=clamav_version,
+                pillow_version=pillow_version,
+                policy_version=policy_version,
             )
-        except OSError:
+        except (OSError, IndexError):
             return RescanReport(
                 ok=False,
                 scanner_error="SIGNATURES_UNAVAILABLE",
@@ -470,8 +622,14 @@ def _run_rescan_once(
                 failed=0,
                 quarantined=quarantined_count,
                 failures=(),
+                clamav_version=clamav_version,
+                pillow_version=pillow_version,
+                policy_version=policy_version,
             )
-        if end_generation != (expected_version, expected_signatures_at):
+        if end_generation != (
+            expected_version,
+            expected_signatures_at,
+        ) or end_runtime != (clamav_version, pillow_version, policy_version):
             return RescanReport(
                 ok=False,
                 scanner_error="SIGNATURES_CHANGED",
@@ -483,13 +641,19 @@ def _run_rescan_once(
                 failed=0,
                 quarantined=quarantined_count,
                 failures=(),
+                clamav_version=clamav_version,
+                pillow_version=pillow_version,
+                policy_version=policy_version,
             )
         completed_at = int(datetime.now(UTC).timestamp())
         state = RescanState(
             completed_at=completed_at,
             database_version=expected_version,
             signatures_at=expected_signatures_at,
-            redecoded=redecode,
+            clamav_version=clamav_version,
+            pillow_version=pillow_version,
+            policy_version=policy_version,
+            redecoded=effective_redecode,
             scanned=scanned,
             clean=clean,
             already_revoked=already_revoked,
@@ -509,6 +673,9 @@ def _run_rescan_once(
                 failed=0,
                 quarantined=quarantined_count,
                 failures=(),
+                clamav_version=clamav_version,
+                pillow_version=pillow_version,
+                policy_version=policy_version,
             )
 
     return RescanReport(
@@ -523,6 +690,9 @@ def _run_rescan_once(
         quarantined=quarantined_count,
         failures=tuple(failures),
         completed_at=completed_at,
+        clamav_version=clamav_version,
+        pillow_version=pillow_version,
+        policy_version=policy_version,
     )
 
 
@@ -576,6 +746,7 @@ def check_rescan_freshness(
         raise ValueError("max_age_hours must be between 1 and 72")
     try:
         version, signatures_at = pipeline.scanner._database()
+        clamav_version, pillow_version, policy_version = _runtime_versions()
     except FileRejected as exc:
         return {
             "ok": False,
@@ -584,7 +755,7 @@ def check_rescan_freshness(
             "signatures_at": None,
             "completed_at": None,
         }
-    except OSError:
+    except (OSError, IndexError):
         return {
             "ok": False,
             "reason": "SIGNATURES_UNAVAILABLE",
@@ -607,6 +778,9 @@ def check_rescan_freshness(
         state,
         expected_version=version,
         expected_signatures_at=signatures_at,
+        expected_clamav=clamav_version,
+        expected_pillow=pillow_version,
+        expected_policy=policy_version,
         require_redecode=require_redecode,
         max_age_hours=max_age_hours,
         now=now,
@@ -617,6 +791,9 @@ def check_rescan_freshness(
             "reason": None,
             "database_version": version,
             "signatures_at": signatures_at,
+            "clamav_version": clamav_version,
+            "pillow_version": pillow_version,
+            "policy_version": policy_version,
             "completed_at": state.completed_at,
             "redecoded": state.redecoded,
             "clean": state.clean,
@@ -626,6 +803,13 @@ def check_rescan_freshness(
         reason = "RESCAN_REQUIRED"
     elif (state.database_version, state.signatures_at) != (version, signatures_at):
         reason = "SIGNATURES_CHANGED"
+    elif state.clamav_version != clamav_version:
+        reason = "ENGINE_CHANGED"
+    elif (state.pillow_version, state.policy_version) != (
+        pillow_version,
+        policy_version,
+    ):
+        reason = "POLICY_CHANGED"
     elif require_redecode and not state.redecoded:
         reason = "REDECODE_REQUIRED"
     else:
@@ -635,6 +819,9 @@ def check_rescan_freshness(
         "reason": reason,
         "database_version": version,
         "signatures_at": signatures_at,
+        "clamav_version": clamav_version,
+        "pillow_version": pillow_version,
+        "policy_version": policy_version,
         "completed_at": None if state is None else state.completed_at,
     }
 

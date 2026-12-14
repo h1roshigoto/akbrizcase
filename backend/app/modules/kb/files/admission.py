@@ -22,6 +22,7 @@ class FileAdmission:
         max_concurrent: int = 2,
         wait_timeout: float = 20.0,
         poll_interval: float = 0.025,
+        lock_area: str = "locks",
     ) -> None:
         if not 1 <= max_concurrent <= 4:
             raise ValueError("max_concurrent must be between 1 and 4")
@@ -29,10 +30,13 @@ class FileAdmission:
             raise ValueError("wait_timeout must be between 0 and 30 seconds")
         if not 0 < poll_interval <= 1.0:
             raise ValueError("poll_interval must be between 0 and 1 second")
+        if lock_area not in {"locks", "heavy_locks"}:
+            raise ValueError("lock_area must be 'locks' or 'heavy_locks'")
         self.root = root
         self.max_concurrent = max_concurrent
         self.wait_timeout = wait_timeout
         self.poll_interval = poll_interval
+        self.lock_area = lock_area
 
     def _open_slot(self, locks_fd: int, slot: int) -> int:
         try:
@@ -62,7 +66,7 @@ class FileAdmission:
         try:
             root_fd = storage.open_root(self.root)
             try:
-                locks_fd = storage.open_area(root_fd, "locks")
+                locks_fd = storage.open_area(root_fd, self.lock_area)
             finally:
                 os.close(root_fd)
         except OSError:

@@ -211,6 +211,12 @@ mvp049-guards:
 mvp049-rehearsal:
 	python3 scripts/operator_rehearsal.py --pilot-content
 
-.PHONY: mvp050-guards
+.PHONY: mvp050-guards catalog-images-rescan catalog-images-freshness
 mvp050-guards:
 	python3 -m unittest discover -s scripts -p 'test_mvp050.py'
+
+catalog-images-rescan:
+	$(COMPOSE) exec -T api python -m app.modules.catalog.images.rescan --if-needed --quarantine-failed --retries 1 $(RESCAN_ARGS)
+
+catalog-images-freshness:
+	$(COMPOSE) exec -T api python -m app.modules.catalog.images.rescan --check-freshness --max-age-hours 24 $(RESCAN_ARGS)

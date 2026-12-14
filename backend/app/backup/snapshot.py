@@ -146,6 +146,11 @@ def referenced_files(session: Session, root: Path) -> dict[str, bytes]:
     )
     for key in keys:
         assert key is not None
+        if pipeline.is_revoked(key):
+            result["images/revoked/" + key] = private_read(
+                root / "images/revoked" / key, 4096, mode=0o400
+            )
+            continue
         pipeline.metadata(key)  # Receipt, signature, checksum and strict storage ACL.
         result["images/verified/" + key] = private_read(
             root / "images/verified" / key, 5 * 1024**2, mode=0o400
