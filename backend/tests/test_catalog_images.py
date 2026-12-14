@@ -966,3 +966,99 @@ def test_rescan_quarantines_corrupted_receipt_into_valid_tombstone_idempotently(
     assert second.already_revoked == 1
     assert second.failed == 0
     assert second.quarantined == 0
+
+
+def test_revoked_tombstone_overrides_leftover_receipt_and_rescan_recovers(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    receipt_path = images.root / "images/receipts" / accepted.image_key
+    revoked_path = images.root / "images/revoked" / accepted.image_key
+    receipt_path.chmod(0o600)
+    receipt_path.write_bytes(b"{not-json")
+    receipt_path.chmod(0o400)
+
+    # Simulate interruption right after tombstone write and before receipt unlink.
+    monkeypatch.setattr(
+        rescan_module, "_unlink_receipt_if_present", lambda *_args, **_kwargs: None
+    )
+    interrupted = rescan_verified_images(images, quarantine_failed=True)
+    assert interrupted.ok is False
+    assert interrupted.quarantined == 1
+    assert revoked_path.is_file()
+    assert receipt_path.is_file()
+
+    assert images.is_revoked(accepted.image_key) is True
+    with pytest.raises(FileRejected, match="IMAGE_REVOKED"):
+        images.metadata(accepted.image_key)
+    with pytest.raises(FileRejected, match="IMAGE_REVOKED"):
+        with images.prepare(accepted.image_key):
+            pytest.fail("revoked image with leftover receipt must not prepare")
+
+    monkeypatch.undo()
+    healed = rescan_verified_images(images, quarantine_failed=True)
+    assert healed.ok is True
+    assert healed.already_revoked == 1
+    assert healed.failed == 0
+    assert healed.quarantined == 0
+    assert revoked_path.is_file()
+    assert not receipt_path.exists()
+
+
+def test_rescan_initial_clamav_timeout_and_crash_clear_freshness_and_keep_redecode(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    baseline = rescan_verified_images(images, if_needed=True, redecode=True)
+    assert baseline.ok is True
+    assert check_rescan_freshness(images)["ok"] is True
+
+    # Part A: initial ClamAV timeout clears state & preserves mandatory redecode.
+    with monkeypatch.context() as init_timeout:
+        init_timeout.setattr(
+            images.scanner,
+            "_database",
+            lambda: (_ for _ in ()).throw(FileRejected("PROCESS_TIMEOUT")),
+        )
+        timed_out = rescan_verified_images(images, if_needed=True)
+        assert timed_out.ok is False
+        assert timed_out.scanner_error == "PROCESS_TIMEOUT"
+        assert not (images.root / "images/rescan_state.json").exists()
+
+    assert check_rescan_freshness(images)["reason"] == "RESCAN_REQUIRED"
+    redecode_calls = 0
+    real_parser = run_parser
+
+    def count_parser(*args: object, **kwargs: object) -> bytes:
+        nonlocal redecode_calls
+        redecode_calls += 1
+        return real_parser(*args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as count_ctx:
+        count_ctx.setattr(rescan_module, "run_parser", count_parser)
+        recovered = rescan_verified_images(images, if_needed=True)
+        assert recovered.ok is True
+        assert recovered.skipped is False
+        assert redecode_calls == 1
+        assert check_rescan_freshness(images)["redecoded"] is True
+
+    # Part B: abrupt crash mid-scan cannot leave stale freshness; next pass redecodes.
+    with monkeypatch.context() as crash_ctx:
+
+        def crash_scan(descriptor: int) -> ScanStamp:
+            raise RuntimeError("abrupt worker termination")
+
+        crash_ctx.setattr(images.scanner, "scan", crash_scan)
+        with pytest.raises(RuntimeError, match="abrupt worker termination"):
+            rescan_verified_images(images)
+
+    assert not (images.root / "images/rescan_state.json").exists()
+    assert check_rescan_freshness(images)["reason"] == "RESCAN_REQUIRED"
+    redecode_calls = 0
+    with monkeypatch.context() as count_after_crash:
+        count_after_crash.setattr(rescan_module, "run_parser", count_parser)
+        after_crash = rescan_verified_images(images, if_needed=True)
+        assert after_crash.ok is True
+        assert after_crash.skipped is False
+        assert redecode_calls == 1
+        assert check_rescan_freshness(images)["redecoded"] is True

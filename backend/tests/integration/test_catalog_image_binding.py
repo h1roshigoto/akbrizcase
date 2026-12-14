@@ -984,3 +984,52 @@ def test_admin_can_directly_replace_image_quarantined_from_corrupted_receipt(
     with serving(images):
         assert read_client.get(old_url).status_code == 404
         assert read_client.get(url(updated)).status_code == 200
+
+
+def test_revoked_tombstone_with_leftover_receipt_blocks_http_and_allows_replace(
+    read_client: TestClient,
+    staff_database: Database,
+    images: ImagePipeline,
+) -> None:
+    identity = actor(read_client, staff_database)
+    row = replace(
+        staff_database,
+        identity,
+        images,
+        item(staff_database, "product"),
+        color="red",
+    )
+    assert row.image_key is not None
+    old_url = url(row)
+    old_bytes = (images.root / "images/verified" / row.image_key).read_bytes()
+    old_etag = f'"{hashlib.sha256(old_bytes).hexdigest()}"'
+    receipt_path = images.root / "images/receipts" / row.image_key
+    saved_receipt = receipt_path.read_bytes()
+
+    needle = old_bytes[len(old_bytes) // 2 : len(old_bytes) // 2 + 16]
+    sig_file = images.scanner.database / "test.ndb"
+    sig_file.write_text(
+        sig_file.read_text() + f"R05.Leftover.Receipt:0:*:{needle.hex()}\n"
+    )
+    report = rescan_verified_images(images, quarantine_failed=True)
+    assert report.ok is False and report.quarantined == 1
+
+    # Simulate crash after tombstone write before unlinking the old valid receipt.
+    receipt_path.write_bytes(saved_receipt)
+    receipt_path.chmod(0o400)
+    assert images.is_revoked(row.image_key) is True
+
+    with serving(images):
+        get_resp = read_client.get(old_url)
+        assert get_resp.status_code == 404
+        assert get_resp.headers["cache-control"] == "no-store"
+        cond_resp = read_client.get(old_url, headers={"If-None-Match": old_etag})
+        assert cond_resp.status_code == 404
+        assert cond_resp.headers["cache-control"] == "no-store"
+
+    updated = replace(staff_database, identity, images, row, color="green")
+    assert updated.revision == row.revision + 1
+    assert updated.image_key is not None and updated.image_key != row.image_key
+    with serving(images):
+        assert read_client.get(old_url).status_code == 404
+        assert read_client.get(url(updated)).status_code == 200

@@ -244,6 +244,9 @@ def test_encrypted_clean_restore(
         quarantine_failed=True,
     )
     assert corrupt_report.quarantined == 1
+    # Simulate an interrupted quarantine that left a stale receipt beside the tombstone.
+    corrupt_receipt.write_bytes(b"{corrupt-json")
+    corrupt_receipt.chmod(0o400)
     assert images.is_revoked(corrupt_revoked_img.image_key) is True
     replacement = images.accept(
         io.BytesIO(picture(color="blue")), filename="synthetic.png", mime="image/png"

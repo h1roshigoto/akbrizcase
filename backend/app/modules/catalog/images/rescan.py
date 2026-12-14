@@ -349,6 +349,15 @@ def _state_is_fresh(
     return 0 <= age <= max_age_hours * 3600
 
 
+def _unlink_receipt_if_present(receipts_fd: int, key: str) -> None:
+    valid_key(key)
+    try:
+        os.unlink(key, dir_fd=receipts_fd)
+    except FileNotFoundError:
+        return
+    os.fsync(receipts_fd)
+
+
 def _revoke_receipt(
     revoked_fd: int, receipts_fd: int, key: str, *, reason: str
 ) -> bool:
@@ -391,11 +400,7 @@ def _revoke_receipt(
         except OSError:
             pass
         raise
-    try:
-        os.unlink(key, dir_fd=receipts_fd)
-    except FileNotFoundError:
-        pass
-    os.fsync(receipts_fd)
+    _unlink_receipt_if_present(receipts_fd, key)
     return True
 
 
@@ -417,6 +422,8 @@ def _run_rescan_once(
                 expected_version, expected_signatures_at = pipeline.scanner._database()
                 clamav_version, pillow_version, policy_version = _runtime_versions()
             except FileRejected as exc:
+                if keys is None:
+                    _clear_rescan_state(images_fd)
                 return RescanReport(
                     ok=False,
                     scanner_error=exc.code,
@@ -430,6 +437,8 @@ def _run_rescan_once(
                     failures=(),
                 )
             except (OSError, IndexError):
+                if keys is None:
+                    _clear_rescan_state(images_fd)
                 return RescanReport(
                     ok=False,
                     scanner_error="SIGNATURES_UNAVAILABLE",
@@ -487,6 +496,11 @@ def _run_rescan_once(
                 # Pillow/policy changes require full decoded image re-verification.
                 effective_redecode = True
 
+            if keys is None:
+                # Write-ahead invalidation: an interrupted/crashed mandatory pass
+                # must never leave stale freshness behind.
+                _clear_rescan_state(images_fd)
+
             with (
                 pipeline._areas() as (_quarantine, verified, receipts),
                 pipeline._open_revoked_area() as revoked,
@@ -517,7 +531,8 @@ def _run_rescan_once(
                             )
                         )
                         continue
-                    if _revoked_in_areas(revoked, receipts, key):
+                    if _revoked_in_areas(revoked, key):
+                        _unlink_receipt_if_present(receipts, key)
                         already_revoked += 1
                     else:
                         scanned += 1
@@ -539,7 +554,8 @@ def _run_rescan_once(
                             )
                         )
                         continue
-                    if _revoked_in_areas(revoked, receipts, key):
+                    if _revoked_in_areas(revoked, key):
+                        _unlink_receipt_if_present(receipts, key)
                         already_revoked += 1
                         continue
                     scanned += 1

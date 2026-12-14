@@ -115,17 +115,9 @@ def _valid_stamp(raw: object) -> ScanStamp:
     )
 
 
-def _revoked_in_areas(revoked_fd: int, receipts_fd: int, key: str) -> bool:
-    """Confirm receipt was revoked into images/revoked and is absent from receipts."""
+def _revoked_in_areas(revoked_fd: int, key: str) -> bool:
+    """Confirm a canonical tombstone exists in images/revoked (authoritative)."""
     valid_key(key)
-    try:
-        os.lstat(key, dir_fd=receipts_fd)
-    except FileNotFoundError:
-        pass
-    except OSError:
-        return False
-    else:
-        return False
     try:
         descriptor = os.open(
             key,
@@ -169,6 +161,20 @@ def _revoked_in_areas(revoked_fd: int, receipts_fd: int, key: str) -> bool:
         and type(revoked_at) is int
         and revoked_at > 0
     )
+
+
+def _reject_if_revoked_entry(revoked_fd: int, key: str) -> None:
+    """Reject read/metadata whenever a revoked entry exists, even if receipt lingers."""
+    valid_key(key)
+    try:
+        os.lstat(key, dir_fd=revoked_fd)
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise FileRejected("STORAGE_FAILURE") from None
+    if _revoked_in_areas(revoked_fd, key):
+        raise FileRejected("IMAGE_REVOKED")
+    raise FileRejected("EVIDENCE_INVALID")
 
 
 class ImagePipeline:
@@ -336,17 +342,18 @@ class ImagePipeline:
 
     def metadata(self, key: str) -> VerifiedImage:
         valid_key(key)
-        with self._areas() as (_, verified, receipts):
+        with (
+            self._areas() as (_, verified, receipts),
+            self._open_revoked_area() as revoked,
+        ):
+            _reject_if_revoked_entry(revoked, key)
             return self._checked(verified, receipts, key)[0]
 
     def is_revoked(self, key: str) -> bool:
         try:
             valid_key(key)
-            with (
-                self._areas() as (_, _, receipts),
-                self._open_revoked_area() as revoked,
-            ):
-                return _revoked_in_areas(revoked, receipts, key)
+            with self._open_revoked_area() as revoked:
+                return _revoked_in_areas(revoked, key)
         except (FileRejected, OSError):
             return False
 
@@ -363,10 +370,13 @@ class ImagePipeline:
             # Queued calls must not retain a full image or sealed snapshot.
             with self.admission.acquire():
                 _, verified, receipts = prepared.enter_context(self._areas())
+                revoked = prepared.enter_context(self._open_revoked_area())
+                _reject_if_revoked_entry(revoked, key)
                 metadata, data = self._checked(verified, receipts, key)
                 descriptor = sealed_snapshot(data)
                 prepared.callback(os.close, descriptor)
                 del data
             yield metadata, descriptor
+            _reject_if_revoked_entry(revoked, key)
             if self._checked(verified, receipts, key)[0] != metadata:
                 raise FileRejected("FILE_CHANGED")
