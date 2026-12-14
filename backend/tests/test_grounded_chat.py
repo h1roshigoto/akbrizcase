@@ -97,7 +97,7 @@ def test_grounded_digest_and_run_grounded_llm_bounds() -> None:
         allowed_item_ids=frozenset({item_id}),
     )
 
-    # 1. Valid grounded response
+    # 1. Valid grounded response preserves answer & cited IDs
     ok = run_grounded_llm(
         _fake_client(
             GroundedAnswer(
@@ -109,16 +109,35 @@ def test_grounded_digest_and_run_grounded_llm_bounds() -> None:
         ),
         ctx,
     )
-    assert ok is not None and ok.cited_section_ids == [sec_id]
+    assert ok is not None
+    assert ok.answer == "Подключите по инструкции."
+    assert ok.cited_section_ids == [sec_id]
+
+    # 1b. Purely conversational reply without citations is allowed
+    greeting = run_grounded_llm(
+        _fake_client(
+            GroundedAnswer(
+                answer="Здравствуйте! Чем помочь по МТД-КА?",
+                cited_section_ids=[],
+                cited_item_ids=[],
+                needs_handoff=False,
+            )
+        ),
+        ctx,
+    )
+    assert greeting is not None
+    assert greeting.answer == "Здравствуйте! Чем помочь по МТД-КА?"
+    assert greeting.cited_section_ids == []
+    assert greeting.needs_handoff is False
 
     # 2. Provider LLMError falls back to None
     assert run_grounded_llm(_fake_client(LLMError("LLM_TIMEOUT")), ctx) is None
 
-    # 3. Model handoff passes through
+    # 3. Model handoff passes through polite answer
     handoff = run_grounded_llm(
         _fake_client(
             GroundedAnswer(
-                answer="Недостаточно данных",
+                answer="По этому вопросу лучше подключить инженера.",
                 cited_section_ids=[],
                 cited_item_ids=[],
                 needs_handoff=True,
@@ -126,9 +145,11 @@ def test_grounded_digest_and_run_grounded_llm_bounds() -> None:
         ),
         ctx,
     )
-    assert handoff is not None and handoff.needs_handoff is True
+    assert handoff is not None
+    assert handoff.needs_handoff is True
+    assert handoff.answer == "По этому вопросу лучше подключить инженера."
 
-    # 4. Invented section_id / item_id / uncited knowledge rejected
+    # 4. Invented section_id / item_id / excessive citations rejected
     for bad_answer in (
         GroundedAnswer(
             answer="Поддельный источник",
@@ -140,12 +161,6 @@ def test_grounded_digest_and_run_grounded_llm_bounds() -> None:
             answer="Поддельный товар",
             cited_section_ids=[sec_id],
             cited_item_ids=[other_id],
-            needs_handoff=False,
-        ),
-        GroundedAnswer(
-            answer="Ответ без источника",
-            cited_section_ids=[],
-            cited_item_ids=[],
             needs_handoff=False,
         ),
     ):
@@ -197,3 +212,71 @@ def test_projector_rejects_tampered_grounded_envelope() -> None:
     projected = projector.project(envelope)
     assert projected.resolution == "handoff"
     assert projected.text == HANDOFF_TEXT
+
+
+def test_projector_preserves_grounded_handoff_and_blocks_sources_on_handoff() -> None:
+    sec_id = uuid4()
+    doc_id = uuid4()
+    ver_id = uuid4()
+    src = SourceRef(
+        section_id=sec_id,
+        document_id=doc_id,
+        document_version_id=ver_id,
+        title="РЭ",
+        section="Раздел 1",
+        page_from=1,
+        page_to=2,
+        url=f"/api/v1/documents/{doc_id}/versions/{ver_id}/file",
+    )
+    state = DiagnosisState(mode="knowledge")
+    polite = "В документации МТД-КА нет данных по этому вопросу, передаю специалисту."
+    valid_handoff = ResponseEnvelope(
+        format_version=1,
+        reply=ChatReply(
+            mode="knowledge",
+            text=polite,
+            buttons=[],
+            sources=[],
+            items=[],
+            actions=[],
+            resolution="handoff",
+        ),
+        state_after=StateAfter(
+            mode=state.mode,
+            tree_id=None,
+            current_node_key=None,
+            outcome=None,
+            transitions=0,
+            state_version=1,
+        ),
+        llm_grounded=GroundedMeta(
+            model="GigaChat-2",
+            content_digest=grounded_digest("knowledge", polite, [], []),
+        ),
+    )
+    projector = ChatReplyProjector(MagicMock())
+    projected = projector.project(valid_handoff)
+    assert projected.resolution == "handoff"
+    assert projected.text == polite
+    assert projected.actions and projected.actions[0].type == "contact_specialist"
+
+    poisoned_handoff = ResponseEnvelope(
+        format_version=1,
+        reply=ChatReply(
+            mode="knowledge",
+            text=polite,
+            buttons=[],
+            sources=[src],
+            items=[],
+            actions=[],
+            resolution="handoff",
+        ),
+        state_after=valid_handoff.state_after,
+        llm_grounded=GroundedMeta(
+            model="GigaChat-2",
+            content_digest=grounded_digest("knowledge", polite, [sec_id], []),
+        ),
+    )
+    rejected = projector.project(poisoned_handoff)
+    assert rejected.resolution == "handoff"
+    assert rejected.text == HANDOFF_TEXT

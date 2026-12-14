@@ -9,6 +9,7 @@ from app.modules.llm.config import LLMConfigurationError, LLMSettings
 from app.modules.llm.gigachat import GigaChatClient
 from app.modules.llm.schemas import (
     LLM_ERROR_CODES,
+    ConversationTurn,
     GroundedAnswer,
     GroundedCatalogItem,
     GroundedFragment,
@@ -21,6 +22,7 @@ from app.modules.llm.schemas import (
 
 __all__ = [
     "BudgetLedger",
+    "ConversationTurn",
     "PostgresBudgetLedger",
     "GigaChatClient",
     "GroundedAnswer",
