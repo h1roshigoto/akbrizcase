@@ -349,20 +349,53 @@ def _state_is_fresh(
     return 0 <= age <= max_age_hours * 3600
 
 
-def _revoke_receipt(revoked_fd: int, receipts_fd: int, key: str) -> bool:
-    """Revoke read access by moving receipt to images/revoked as a tombstone."""
+def _revoke_receipt(
+    revoked_fd: int, receipts_fd: int, key: str, *, reason: str
+) -> bool:
+    """Record a canonical tombstone in images/revoked and remove receipts/<key>."""
     valid_key(key)
     try:
-        os.replace(
-            key,
-            key,
-            src_dir_fd=receipts_fd,
-            dst_dir_fd=revoked_fd,
-        )
+        info = os.lstat(key, dir_fd=receipts_fd)
     except FileNotFoundError:
         return False
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    payload = json.dumps(
+        {
+            "format": 1,
+            "image_key": key,
+            "reason": reason,
+            "revoked_at": int(datetime.now(UTC).timestamp()),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+    temp_name = f".{key}.tmp.{os.getpid()}"
+    descriptor = os.open(
+        temp_name,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+        dir_fd=revoked_fd,
+    )
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            file.write(payload)
+            file.flush()
+            os.fchmod(file.fileno(), 0o400)
+            os.fsync(file.fileno())
+        os.replace(temp_name, key, src_dir_fd=revoked_fd, dst_dir_fd=revoked_fd)
+        os.fsync(revoked_fd)
+    except BaseException:
+        try:
+            os.unlink(temp_name, dir_fd=revoked_fd)
+        except OSError:
+            pass
+        raise
+    try:
+        os.unlink(key, dir_fd=receipts_fd)
+    except FileNotFoundError:
+        pass
     os.fsync(receipts_fd)
-    os.fsync(revoked_fd)
     return True
 
 
@@ -376,307 +409,303 @@ def _run_rescan_once(
     max_age_hours: int,
 ) -> RescanReport:
     try:
-        expected_version, expected_signatures_at = pipeline.scanner._database()
-        clamav_version, pillow_version, policy_version = _runtime_versions()
-    except FileRejected as exc:
-        return RescanReport(
-            ok=False,
-            scanner_error=exc.code,
-            database_version=None,
-            signatures_at=None,
-            scanned=0,
-            clean=0,
-            already_revoked=0,
-            failed=0,
-            quarantined=0,
-            failures=(),
-        )
-    except (OSError, IndexError):
-        return RescanReport(
-            ok=False,
-            scanner_error="SIGNATURES_UNAVAILABLE",
-            database_version=None,
-            signatures_at=None,
-            scanned=0,
-            clean=0,
-            already_revoked=0,
-            failed=0,
-            quarantined=0,
-            failures=(),
-        )
-
-    effective_redecode = redecode
-    if if_needed and keys is None:
-        try:
-            with _open_images_area(pipeline) as images_fd:
-                existing = _read_rescan_state(images_fd)
-        except FileRejected:
-            existing = None
-        if existing is not None and _state_is_fresh(
-            existing,
-            expected_version=expected_version,
-            expected_signatures_at=expected_signatures_at,
-            expected_clamav=clamav_version,
-            expected_pillow=pillow_version,
-            expected_policy=policy_version,
-            require_redecode=redecode,
-            max_age_hours=max_age_hours,
-        ):
-            return RescanReport(
-                ok=True,
-                scanner_error=None,
-                database_version=expected_version,
-                signatures_at=expected_signatures_at,
-                scanned=0,
-                clean=0,
-                already_revoked=existing.already_revoked,
-                failed=0,
-                quarantined=0,
-                failures=(),
-                skipped=True,
-                completed_at=existing.completed_at,
-                clamav_version=clamav_version,
-                pillow_version=pillow_version,
-                policy_version=policy_version,
-            )
-        if existing is not None and (
-            existing.pillow_version != pillow_version
-            or existing.policy_version != policy_version
-        ):
-            # Pillow or policy updates require re-verifying decoded image structure.
-            effective_redecode = True
-
-    try:
         with (
             _open_images_area(pipeline) as images_fd,
             _rescan_lock(images_fd),
-            pipeline._areas() as (_quarantine, verified, receipts),
-            pipeline._open_revoked_area() as revoked,
         ):
-            verified_keys = sorted(os.listdir(verified)) if keys is None else keys
-            revoked_only_keys = (
-                [k for k in sorted(os.listdir(revoked)) if k not in set(verified_keys)]
-                if keys is None
-                else []
-            )
-            scanned = 0
-            clean = 0
-            already_revoked = 0
-            quarantined_count = 0
-            failures: list[RescanFailure] = []
-            for key in revoked_only_keys:
-                try:
-                    valid_key(key)
-                except FileRejected as exc:
+            try:
+                expected_version, expected_signatures_at = pipeline.scanner._database()
+                clamav_version, pillow_version, policy_version = _runtime_versions()
+            except FileRejected as exc:
+                return RescanReport(
+                    ok=False,
+                    scanner_error=exc.code,
+                    database_version=None,
+                    signatures_at=None,
+                    scanned=0,
+                    clean=0,
+                    already_revoked=0,
+                    failed=0,
+                    quarantined=0,
+                    failures=(),
+                )
+            except (OSError, IndexError):
+                return RescanReport(
+                    ok=False,
+                    scanner_error="SIGNATURES_UNAVAILABLE",
+                    database_version=None,
+                    signatures_at=None,
+                    scanned=0,
+                    clean=0,
+                    already_revoked=0,
+                    failed=0,
+                    quarantined=0,
+                    failures=(),
+                )
+
+            existing = _read_rescan_state(images_fd)
+            if (
+                if_needed
+                and keys is None
+                and existing is not None
+                and _state_is_fresh(
+                    existing,
+                    expected_version=expected_version,
+                    expected_signatures_at=expected_signatures_at,
+                    expected_clamav=clamav_version,
+                    expected_pillow=pillow_version,
+                    expected_policy=policy_version,
+                    require_redecode=redecode,
+                    max_age_hours=max_age_hours,
+                )
+            ):
+                return RescanReport(
+                    ok=True,
+                    scanner_error=None,
+                    database_version=expected_version,
+                    signatures_at=expected_signatures_at,
+                    scanned=0,
+                    clean=0,
+                    already_revoked=existing.already_revoked,
+                    failed=0,
+                    quarantined=0,
+                    failures=(),
+                    skipped=True,
+                    completed_at=existing.completed_at,
+                    clamav_version=clamav_version,
+                    pillow_version=pillow_version,
+                    policy_version=policy_version,
+                )
+
+            effective_redecode = redecode
+            if keys is None and (
+                existing is None
+                or existing.pillow_version != pillow_version
+                or existing.policy_version != policy_version
+            ):
+                # Missing state (first run, restore, or cleared after failure) or
+                # Pillow/policy changes require full decoded image re-verification.
+                effective_redecode = True
+
+            with (
+                pipeline._areas() as (_quarantine, verified, receipts),
+                pipeline._open_revoked_area() as revoked,
+            ):
+                verified_keys = sorted(os.listdir(verified)) if keys is None else keys
+                revoked_only_keys = (
+                    [
+                        k
+                        for k in sorted(os.listdir(revoked))
+                        if k not in set(verified_keys)
+                    ]
+                    if keys is None
+                    else []
+                )
+                scanned = 0
+                clean = 0
+                already_revoked = 0
+                quarantined_count = 0
+                failures: list[RescanFailure] = []
+                for key in revoked_only_keys:
+                    try:
+                        valid_key(key)
+                    except FileRejected as exc:
+                        scanned += 1
+                        failures.append(
+                            RescanFailure(
+                                image_key=key, reason=exc.code, quarantined=False
+                            )
+                        )
+                        continue
+                    if _revoked_in_areas(revoked, receipts, key):
+                        already_revoked += 1
+                    else:
+                        scanned += 1
+                        failures.append(
+                            RescanFailure(
+                                image_key=key,
+                                reason="EVIDENCE_INVALID",
+                                quarantined=False,
+                            )
+                        )
+                for key in verified_keys:
+                    try:
+                        valid_key(key)
+                    except FileRejected as exc:
+                        scanned += 1
+                        failures.append(
+                            RescanFailure(
+                                image_key=key, reason=exc.code, quarantined=False
+                            )
+                        )
+                        continue
+                    if _revoked_in_areas(revoked, receipts, key):
+                        already_revoked += 1
+                        continue
                     scanned += 1
-                    failures.append(
-                        RescanFailure(image_key=key, reason=exc.code, quarantined=False)
-                    )
-                    continue
-                if _revoked_in_areas(revoked, receipts, key):
-                    already_revoked += 1
-                else:
-                    scanned += 1
-                    failures.append(
-                        RescanFailure(
-                            image_key=key,
-                            reason="EVIDENCE_INVALID",
-                            quarantined=False,
+                    try:
+                        with pipeline.heavy_admission.acquire():
+                            _metadata, data = pipeline._checked(verified, receipts, key)
+                            descriptor = sealed_snapshot(data)
+                            del data
+                            try:
+                                stamp = pipeline.scanner.scan(descriptor)
+                                if (stamp.database_version, stamp.signatures_at) != (
+                                    expected_version,
+                                    expected_signatures_at,
+                                ):
+                                    raise FileRejected("SIGNATURES_CHANGED")
+                                if effective_redecode:
+                                    run_parser(
+                                        descriptor, "image-check", limits=IMAGE_LIMITS
+                                    )
+                            finally:
+                                os.close(descriptor)
+                    except FileRejected as exc:
+                        if exc.code in TRANSIENT_SCANNER_REASONS:
+                            if keys is None:
+                                _clear_rescan_state(images_fd)
+                            return RescanReport(
+                                ok=False,
+                                scanner_error=exc.code,
+                                database_version=expected_version,
+                                signatures_at=expected_signatures_at,
+                                scanned=scanned,
+                                clean=clean,
+                                already_revoked=already_revoked,
+                                failed=len(failures),
+                                quarantined=quarantined_count,
+                                failures=tuple(failures),
+                                clamav_version=clamav_version,
+                                pillow_version=pillow_version,
+                                policy_version=policy_version,
+                            )
+                        quarantined = False
+                        if quarantine_failed and exc.code in QUARANTINABLE_REASONS:
+                            quarantined = _revoke_receipt(
+                                revoked, receipts, key, reason=exc.code
+                            )
+                            if quarantined:
+                                quarantined_count += 1
+                        failures.append(
+                            RescanFailure(
+                                image_key=key,
+                                reason=exc.code,
+                                quarantined=quarantined,
+                            )
                         )
-                    )
-            for key in verified_keys:
+                    except OSError:
+                        failures.append(
+                            RescanFailure(
+                                image_key=key,
+                                reason="STORAGE_FILE",
+                                quarantined=False,
+                            )
+                        )
+                    else:
+                        clean += 1
+                if keys is None and failures:
+                    _clear_rescan_state(images_fd)
+
+            completed_at: int | None = None
+            if len(failures) == 0 and keys is None:
                 try:
-                    valid_key(key)
+                    end_generation = pipeline.scanner._database()
+                    end_runtime = _runtime_versions()
                 except FileRejected as exc:
-                    scanned += 1
-                    failures.append(
-                        RescanFailure(image_key=key, reason=exc.code, quarantined=False)
+                    _clear_rescan_state(images_fd)
+                    return RescanReport(
+                        ok=False,
+                        scanner_error=exc.code,
+                        database_version=expected_version,
+                        signatures_at=expected_signatures_at,
+                        scanned=scanned,
+                        clean=clean,
+                        already_revoked=already_revoked,
+                        failed=0,
+                        quarantined=quarantined_count,
+                        failures=(),
+                        clamav_version=clamav_version,
+                        pillow_version=pillow_version,
+                        policy_version=policy_version,
                     )
-                    continue
-                if _revoked_in_areas(revoked, receipts, key):
-                    already_revoked += 1
-                    continue
-                scanned += 1
-                try:
-                    with pipeline.heavy_admission.acquire():
-                        _metadata, data = pipeline._checked(verified, receipts, key)
-                        descriptor = sealed_snapshot(data)
-                        del data
-                        try:
-                            stamp = pipeline.scanner.scan(descriptor)
-                            if (stamp.database_version, stamp.signatures_at) != (
-                                expected_version,
-                                expected_signatures_at,
-                            ):
-                                raise FileRejected("SIGNATURES_CHANGED")
-                            if effective_redecode:
-                                run_parser(
-                                    descriptor, "image-check", limits=IMAGE_LIMITS
-                                )
-                        finally:
-                            os.close(descriptor)
-                except FileRejected as exc:
-                    if exc.code in TRANSIENT_SCANNER_REASONS:
-                        return RescanReport(
-                            ok=False,
-                            scanner_error=exc.code,
-                            database_version=expected_version,
-                            signatures_at=expected_signatures_at,
-                            scanned=scanned,
-                            clean=clean,
-                            already_revoked=already_revoked,
-                            failed=len(failures),
-                            quarantined=quarantined_count,
-                            failures=tuple(failures),
-                            clamav_version=clamav_version,
-                            pillow_version=pillow_version,
-                            policy_version=policy_version,
-                        )
-                    quarantined = False
-                    if quarantine_failed and exc.code in QUARANTINABLE_REASONS:
-                        quarantined = _revoke_receipt(revoked, receipts, key)
-                        if quarantined:
-                            quarantined_count += 1
-                    failures.append(
-                        RescanFailure(
-                            image_key=key,
-                            reason=exc.code,
-                            quarantined=quarantined,
-                        )
+                except (OSError, IndexError):
+                    _clear_rescan_state(images_fd)
+                    return RescanReport(
+                        ok=False,
+                        scanner_error="SIGNATURES_UNAVAILABLE",
+                        database_version=expected_version,
+                        signatures_at=expected_signatures_at,
+                        scanned=scanned,
+                        clean=clean,
+                        already_revoked=already_revoked,
+                        failed=0,
+                        quarantined=quarantined_count,
+                        failures=(),
+                        clamav_version=clamav_version,
+                        pillow_version=pillow_version,
+                        policy_version=policy_version,
                     )
-                except OSError:
-                    failures.append(
-                        RescanFailure(
-                            image_key=key,
-                            reason="STORAGE_FILE",
-                            quarantined=False,
-                        )
+                if end_generation != (
+                    expected_version,
+                    expected_signatures_at,
+                ) or end_runtime != (clamav_version, pillow_version, policy_version):
+                    _clear_rescan_state(images_fd)
+                    return RescanReport(
+                        ok=False,
+                        scanner_error="SIGNATURES_CHANGED",
+                        database_version=expected_version,
+                        signatures_at=expected_signatures_at,
+                        scanned=scanned,
+                        clean=clean,
+                        already_revoked=already_revoked,
+                        failed=0,
+                        quarantined=quarantined_count,
+                        failures=(),
+                        clamav_version=clamav_version,
+                        pillow_version=pillow_version,
+                        policy_version=policy_version,
                     )
-                else:
-                    clean += 1
-            if keys is None and failures:
-                _clear_rescan_state(images_fd)
+                completed_at = int(datetime.now(UTC).timestamp())
+                state = RescanState(
+                    completed_at=completed_at,
+                    database_version=expected_version,
+                    signatures_at=expected_signatures_at,
+                    clamav_version=clamav_version,
+                    pillow_version=pillow_version,
+                    policy_version=policy_version,
+                    redecoded=effective_redecode,
+                    scanned=scanned,
+                    clean=clean,
+                    already_revoked=already_revoked,
+                )
+                _write_rescan_state(images_fd, state)
     except FileRejected as exc:
         return RescanReport(
             ok=False,
             scanner_error=exc.code,
-            database_version=expected_version,
-            signatures_at=expected_signatures_at,
+            database_version=None,
+            signatures_at=None,
             scanned=0,
             clean=0,
             already_revoked=0,
             failed=0,
             quarantined=0,
             failures=(),
-            clamav_version=clamav_version,
-            pillow_version=pillow_version,
-            policy_version=policy_version,
         )
     except OSError:
         return RescanReport(
             ok=False,
             scanner_error="STORAGE_FAILURE",
-            database_version=expected_version,
-            signatures_at=expected_signatures_at,
+            database_version=None,
+            signatures_at=None,
             scanned=0,
             clean=0,
             already_revoked=0,
             failed=0,
             quarantined=0,
             failures=(),
-            clamav_version=clamav_version,
-            pillow_version=pillow_version,
-            policy_version=policy_version,
         )
-
-    completed_at: int | None = None
-    if len(failures) == 0 and keys is None:
-        try:
-            end_generation = pipeline.scanner._database()
-            end_runtime = _runtime_versions()
-        except FileRejected as exc:
-            return RescanReport(
-                ok=False,
-                scanner_error=exc.code,
-                database_version=expected_version,
-                signatures_at=expected_signatures_at,
-                scanned=scanned,
-                clean=clean,
-                already_revoked=already_revoked,
-                failed=0,
-                quarantined=quarantined_count,
-                failures=(),
-                clamav_version=clamav_version,
-                pillow_version=pillow_version,
-                policy_version=policy_version,
-            )
-        except (OSError, IndexError):
-            return RescanReport(
-                ok=False,
-                scanner_error="SIGNATURES_UNAVAILABLE",
-                database_version=expected_version,
-                signatures_at=expected_signatures_at,
-                scanned=scanned,
-                clean=clean,
-                already_revoked=already_revoked,
-                failed=0,
-                quarantined=quarantined_count,
-                failures=(),
-                clamav_version=clamav_version,
-                pillow_version=pillow_version,
-                policy_version=policy_version,
-            )
-        if end_generation != (
-            expected_version,
-            expected_signatures_at,
-        ) or end_runtime != (clamav_version, pillow_version, policy_version):
-            return RescanReport(
-                ok=False,
-                scanner_error="SIGNATURES_CHANGED",
-                database_version=expected_version,
-                signatures_at=expected_signatures_at,
-                scanned=scanned,
-                clean=clean,
-                already_revoked=already_revoked,
-                failed=0,
-                quarantined=quarantined_count,
-                failures=(),
-                clamav_version=clamav_version,
-                pillow_version=pillow_version,
-                policy_version=policy_version,
-            )
-        completed_at = int(datetime.now(UTC).timestamp())
-        state = RescanState(
-            completed_at=completed_at,
-            database_version=expected_version,
-            signatures_at=expected_signatures_at,
-            clamav_version=clamav_version,
-            pillow_version=pillow_version,
-            policy_version=policy_version,
-            redecoded=effective_redecode,
-            scanned=scanned,
-            clean=clean,
-            already_revoked=already_revoked,
-        )
-        try:
-            with _open_images_area(pipeline) as images_fd:
-                _write_rescan_state(images_fd, state)
-        except (FileRejected, OSError):
-            return RescanReport(
-                ok=False,
-                scanner_error="STORAGE_FAILURE",
-                database_version=expected_version,
-                signatures_at=expected_signatures_at,
-                scanned=scanned,
-                clean=clean,
-                already_revoked=already_revoked,
-                failed=0,
-                quarantined=quarantined_count,
-                failures=(),
-                clamav_version=clamav_version,
-                pillow_version=pillow_version,
-                policy_version=policy_version,
-            )
 
     return RescanReport(
         ok=len(failures) == 0,

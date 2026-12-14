@@ -151,7 +151,24 @@ def _revoked_in_areas(revoked_fd: int, receipts_fd: int, key: str) -> bool:
         parsed = json.loads(raw.decode("ascii"))
     except (OSError, UnicodeError, ValueError):
         return False
-    return isinstance(parsed, dict) and parsed.get("image_key") == key
+    if not isinstance(parsed, dict) or set(parsed) != {
+        "format",
+        "image_key",
+        "reason",
+        "revoked_at",
+    }:
+        return False
+    revoked_at = parsed["revoked_at"]
+    reason = parsed["reason"]
+    return (
+        type(parsed["format"]) is int
+        and parsed["format"] == 1
+        and parsed["image_key"] == key
+        and isinstance(reason, str)
+        and bool(reason.strip())
+        and type(revoked_at) is int
+        and revoked_at > 0
+    )
 
 
 class ImagePipeline:

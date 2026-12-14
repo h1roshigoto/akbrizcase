@@ -851,3 +851,118 @@ def test_rescan_heavy_admission_does_not_block_lightweight_prepare(
         blocked_rescan = rescan_verified_images(images)
         assert blocked_rescan.ok is False
         assert blocked_rescan.scanner_error == "PIPELINE_BUSY"
+
+
+def test_rescan_preserves_mandatory_redecode_after_failed_upgrade_run(
+    images: ImagePipeline,
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        ImagePipeline, "from_environment", classmethod(lambda cls: images)
+    )
+    images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    assert rescan_module.main(["--if-needed", "--redecode"]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setattr(
+        rescan_module,
+        "_runtime_versions",
+        lambda: ("ClamAV 1.4.6", PIL.__version__, "r05-v2"),
+    )
+
+    def broken_parser(*args: object, **kwargs: object) -> bytes:
+        raise FileRejected("PARSER_REJECTED")
+
+    with monkeypatch.context() as failed_run:
+        failed_run.setattr(rescan_module, "run_parser", broken_parser)
+        assert rescan_module.main(["--if-needed"]) == 1
+        failed_payload = json.loads(capsys.readouterr().out)
+        assert failed_payload["ok"] is False
+        assert failed_payload["failed"] == 1
+        assert not (images.root / "images/rescan_state.json").exists()
+
+    redecode_calls = 0
+    real_parser = run_parser
+
+    def count_parser(*args: object, **kwargs: object) -> bytes:
+        nonlocal redecode_calls
+        redecode_calls += 1
+        return real_parser(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(rescan_module, "run_parser", count_parser)
+    assert rescan_module.main(["--if-needed"]) == 0
+    recovered = json.loads(capsys.readouterr().out)
+    assert recovered["ok"] is True
+    assert recovered["skipped"] is False
+    assert redecode_calls == 1
+    assert rescan_module.main(["--check-freshness"]) == 0
+    freshness = json.loads(capsys.readouterr().out)
+    assert freshness["ok"] is True and freshness["redecoded"] is True
+
+
+def test_rescan_holds_lock_through_state_write_and_clears_freshness_on_timeout(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    real_write = rescan_module._write_rescan_state
+    observed_concurrent_busy = False
+
+    def racing_write(images_fd: int, state: rescan_module.RescanState) -> None:
+        nonlocal observed_concurrent_busy
+        concurrent = rescan_verified_images(images)
+        observed_concurrent_busy = (
+            not concurrent.ok and concurrent.scanner_error == "PIPELINE_BUSY"
+        )
+        real_write(images_fd, state)
+
+    monkeypatch.setattr(rescan_module, "_write_rescan_state", racing_write)
+    baseline = rescan_verified_images(images, if_needed=True)
+    assert baseline.ok is True
+    assert observed_concurrent_busy is True
+    assert check_rescan_freshness(images)["ok"] is True
+    monkeypatch.undo()
+
+    def timeout_scan(descriptor: int) -> ScanStamp:
+        raise FileRejected("PROCESS_TIMEOUT")
+
+    monkeypatch.setattr(images.scanner, "scan", timeout_scan)
+    timed_out = rescan_verified_images(images)
+    assert timed_out.ok is False
+    assert timed_out.scanner_error == "PROCESS_TIMEOUT"
+    assert not (images.root / "images/rescan_state.json").exists()
+    assert check_rescan_freshness(images)["reason"] == "RESCAN_REQUIRED"
+
+
+def test_rescan_quarantines_corrupted_receipt_into_valid_tombstone_idempotently(
+    images: ImagePipeline,
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    receipt_path = images.root / "images/receipts" / accepted.image_key
+    receipt_path.chmod(0o600)
+    receipt_path.write_bytes(b"{not-json")
+    receipt_path.chmod(0o400)
+
+    first = rescan_verified_images(images, quarantine_failed=True)
+    assert first.ok is False
+    assert first.quarantined == 1
+    assert first.failures[0].reason == "EVIDENCE_INVALID"
+    assert first.failures[0].quarantined is True
+    assert not receipt_path.exists()
+    assert images.is_revoked(accepted.image_key) is True
+
+    tombstone = json.loads(
+        (images.root / "images/revoked" / accepted.image_key).read_text(
+            encoding="ascii"
+        )
+    )
+    assert tombstone["format"] == 1
+    assert tombstone["image_key"] == accepted.image_key
+    assert tombstone["reason"] == "EVIDENCE_INVALID"
+    assert isinstance(tombstone["revoked_at"], int) and tombstone["revoked_at"] > 0
+
+    second = rescan_verified_images(images, quarantine_failed=True)
+    assert second.ok is True
+    assert second.already_revoked == 1
+    assert second.failed == 0
+    assert second.quarantined == 0

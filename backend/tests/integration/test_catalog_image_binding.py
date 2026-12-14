@@ -948,3 +948,39 @@ def test_admin_can_directly_replace_quarantined_image_but_not_unrevoked_corrupt(
     corrupt_path.chmod(0o400)
     with pytest.raises(FileRejected, match="FILE_CHANGED"):
         replace(staff_database, identity, images, other, color="green")
+
+
+def test_admin_can_directly_replace_image_quarantined_from_corrupted_receipt(
+    read_client: TestClient,
+    staff_database: Database,
+    images: ImagePipeline,
+) -> None:
+    identity = actor(read_client, staff_database)
+    row = replace(
+        staff_database,
+        identity,
+        images,
+        item(staff_database, "product"),
+        color="red",
+    )
+    assert row.image_key is not None
+    old_url = url(row)
+    receipt_path = images.root / "images/receipts" / row.image_key
+    receipt_path.chmod(0o600)
+    receipt_path.write_bytes(b"{broken")
+    receipt_path.chmod(0o400)
+
+    report = rescan_verified_images(images, quarantine_failed=True)
+    assert report.ok is False
+    assert report.quarantined == 1
+    assert report.failures[0].reason == "EVIDENCE_INVALID"
+    assert images.is_revoked(row.image_key) is True
+    with serving(images):
+        assert read_client.get(old_url).status_code == 404
+
+    updated = replace(staff_database, identity, images, row, color="green")
+    assert updated.revision == row.revision + 1
+    assert updated.image_key is not None and updated.image_key != row.image_key
+    with serving(images):
+        assert read_client.get(old_url).status_code == 404
+        assert read_client.get(url(updated)).status_code == 200
