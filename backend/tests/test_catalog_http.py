@@ -3,10 +3,13 @@
 import json
 from uuid import UUID
 
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
 
+from app.core.api_errors import install_api_errors
 from app.main import app
+from app.modules.catalog.router import _if_none_match_matches
 from app.schemas.common import ErrorEnvelope
 
 
@@ -62,3 +65,73 @@ def test_actual_openapi_reuses_contracts() -> None:
     image = paths["/api/v1/catalog/items/{id}/image/{image_key}"]
     assert set(image) == {"get"}
     assert image["get"].get("security", []) == []
+
+
+def test_if_none_match_rfc9110_parsing() -> None:
+    etag = '"abcd1234"'
+    assert _if_none_match_matches([etag], etag) is True
+    assert _if_none_match_matches([f'"a,b", {etag}'], etag) is True
+    assert _if_none_match_matches([f'"a,{etag}"'], etag) is False
+    assert _if_none_match_matches([f'"a, {etag}"'], etag) is False
+    assert _if_none_match_matches([f"W/{etag}"], etag) is True
+    assert _if_none_match_matches([f"W/ {etag}"], etag) is False
+    assert _if_none_match_matches([f"w/{etag}"], etag) is False
+    assert _if_none_match_matches(["*"], etag) is True
+    assert _if_none_match_matches(['"other", *'], etag) is True
+    assert _if_none_match_matches(["*foo"], etag) is False
+    assert _if_none_match_matches(["abcd1234"], etag) is False
+    assert _if_none_match_matches(['"unterminated'], etag) is False
+    assert _if_none_match_matches([etag, "x" * 1020], etag) is False
+
+
+def test_api_errors_limits_no_cache_exception_strictly_to_catalog_images() -> None:
+    isolated = FastAPI()
+    install_api_errors(isolated)
+
+    @isolated.get("/api/v1/orders")
+    def orders_endpoint() -> Response:
+        return Response("ok", headers={"Cache-Control": "no-cache"})
+
+    @isolated.get("/admin/dashboard")
+    def admin_endpoint() -> Response:
+        return Response("ok", headers={"Cache-Control": "public, max-age=60"})
+
+    @isolated.get("/api/v1/catalog/items/{item_id}/image/{image_key}")
+    def image_endpoint(item_id: str, image_key: str) -> Response:
+        return Response("ok", headers={"Cache-Control": "public, max-age=60"})
+
+    @isolated.get("/api/v1/catalog/items/{item_id}/image/valid/{image_key}")
+    def other_image_endpoint(item_id: str, image_key: str) -> Response:
+        return Response("ok", headers={"Cache-Control": "no-cache"})
+
+    @isolated.get("/api/v1/catalog/items/{item_id}/image/{image_key}/reval")
+    def reval_nested(item_id: str, image_key: str) -> Response:
+        return Response("ok", headers={"Cache-Control": "no-cache"})
+
+    @isolated.get("/api/v1/catalog/items/{item_id}/image/{image_key}/ok")
+    def ok_noop() -> Response:
+        return Response("ok")
+
+    valid_uuid = "11111111-1111-4111-8111-111111111111"
+    valid_key = "a" * 64 + ".jpg"
+    with TestClient(isolated) as client:
+        assert client.get("/api/v1/orders").headers["cache-control"] == "no-store"
+        assert client.get("/admin/dashboard").headers["cache-control"] == "no-store"
+        assert (
+            client.get(f"/api/v1/catalog/items/{valid_uuid}/image/{valid_key}").headers[
+                "cache-control"
+            ]
+            == "no-store"
+        )
+        assert (
+            client.get(
+                f"/api/v1/catalog/items/{valid_uuid}/image/valid/{valid_key}"
+            ).headers["cache-control"]
+            == "no-store"
+        )
+        assert (
+            client.get(
+                f"/api/v1/catalog/items/{valid_uuid}/image/{valid_key}/reval"
+            ).headers["cache-control"]
+            == "no-store"
+        )

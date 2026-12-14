@@ -1,4 +1,4 @@
-"""Bounded quarantine, double AV, isolated re-encoding and immutable storage."""
+"""Bounded quarantine, upload double AV/re-encoding, and verified read storage."""
 
 import hashlib
 import json
@@ -87,6 +87,96 @@ class VerifiedImage:
     output_scan: ScanStamp
 
 
+def _valid_stamp(raw: object) -> ScanStamp:
+    if not isinstance(raw, dict) or set(raw) != {
+        "checked_at",
+        "database_version",
+        "signatures_at",
+    }:
+        raise FileRejected("EVIDENCE_INVALID")
+    checked_at = raw["checked_at"]
+    database_version = raw["database_version"]
+    signatures_at = raw["signatures_at"]
+    if (
+        not isinstance(checked_at, int)
+        or isinstance(checked_at, bool)
+        or checked_at <= 0
+        or not isinstance(signatures_at, int)
+        or isinstance(signatures_at, bool)
+        or signatures_at <= 0
+        or not isinstance(database_version, str)
+        or not database_version.strip()
+    ):
+        raise FileRejected("EVIDENCE_INVALID")
+    return ScanStamp(
+        checked_at=checked_at,
+        database_version=database_version,
+        signatures_at=signatures_at,
+    )
+
+
+def _revoked_in_areas(revoked_fd: int, key: str) -> bool:
+    """Confirm a canonical tombstone exists in images/revoked (authoritative)."""
+    valid_key(key)
+    try:
+        descriptor = os.open(
+            key,
+            os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+            dir_fd=revoked_fd,
+        )
+    except OSError:
+        return False
+    try:
+        with os.fdopen(descriptor, "rb") as file:
+            metadata = os.fstat(file.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_uid != os.geteuid()
+                or metadata.st_nlink != 1
+                or stat.S_IMODE(metadata.st_mode) != 0o400
+                or not 0 < metadata.st_size <= 4096
+            ):
+                return False
+            raw = file.read(4097)
+            if len(raw) != metadata.st_size:
+                return False
+        parsed = json.loads(raw.decode("ascii"))
+    except (OSError, UnicodeError, ValueError):
+        return False
+    if not isinstance(parsed, dict) or set(parsed) != {
+        "format",
+        "image_key",
+        "reason",
+        "revoked_at",
+    }:
+        return False
+    revoked_at = parsed["revoked_at"]
+    reason = parsed["reason"]
+    return (
+        type(parsed["format"]) is int
+        and parsed["format"] == 1
+        and parsed["image_key"] == key
+        and isinstance(reason, str)
+        and bool(reason.strip())
+        and type(revoked_at) is int
+        and revoked_at > 0
+    )
+
+
+def _reject_if_revoked_entry(revoked_fd: int, key: str) -> None:
+    """Reject read/metadata whenever a revoked entry exists, even if receipt lingers."""
+    valid_key(key)
+    try:
+        os.lstat(key, dir_fd=revoked_fd)
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise FileRejected("STORAGE_FAILURE") from None
+    if _revoked_in_areas(revoked_fd, key):
+        raise FileRejected("IMAGE_REVOKED")
+    raise FileRejected("EVIDENCE_INVALID")
+
+
 class ImagePipeline:
     def __init__(
         self,
@@ -94,10 +184,16 @@ class ImagePipeline:
         *,
         _scanner: ClamAV | None = None,
         _admission: FileAdmission | None = None,
+        _heavy_admission: FileAdmission | None = None,
     ) -> None:
         self.root = root
         self.scanner = _scanner if _scanner is not None else ClamAV()
         self.admission = _admission if _admission is not None else FileAdmission(root)
+        self.heavy_admission = (
+            _heavy_admission
+            if _heavy_admission is not None
+            else FileAdmission(root, max_concurrent=2, lock_area="heavy_locks")
+        )
 
     @classmethod
     def from_environment(cls) -> "ImagePipeline":
@@ -117,6 +213,20 @@ class ImagePipeline:
             for name in ("quarantine", "verified", "receipts"):
                 descriptors.append(storage.open_area(root, name))
             yield descriptors[-3], descriptors[-2], descriptors[-1]
+        except OSError:
+            raise FileRejected("STORAGE_FAILURE") from None
+        finally:
+            for descriptor in reversed(descriptors):
+                os.close(descriptor)
+
+    @contextmanager
+    def _open_revoked_area(self) -> Iterator[int]:
+        descriptors: list[int] = []
+        try:
+            descriptors.append(storage.open_root(self.root))
+            descriptors.append(storage.open_area(descriptors[-1], "images"))
+            descriptors.append(storage.open_area(descriptors[-1], "revoked"))
+            yield descriptors[-1]
         except OSError:
             raise FileRejected("STORAGE_FAILURE") from None
         finally:
@@ -174,20 +284,21 @@ class ImagePipeline:
             data = read(quarantine, key)
             if signature(data) != mime:
                 raise FileRejected("IMAGE_FORMAT")
-            original = sealed_snapshot(data)
-            try:
-                original_scan = self.scanner.scan(original)
-                result = run_parser(original, "image", limits=IMAGE_LIMITS)
-            finally:
-                os.close(original)
-            if not 0 < len(result) <= MAX_BYTES or signature(result) != mime:
-                raise FileRejected("IMAGE_OUTPUT")
-            output = sealed_snapshot(result)
-            try:
-                output_scan = self.scanner.scan(output)
-                run_parser(output, "image-check", limits=IMAGE_LIMITS)
-            finally:
-                os.close(output)
+            with self.heavy_admission.acquire():
+                original = sealed_snapshot(data)
+                try:
+                    original_scan = self.scanner.scan(original)
+                    result = run_parser(original, "image", limits=IMAGE_LIMITS)
+                finally:
+                    os.close(original)
+                if not 0 < len(result) <= MAX_BYTES or signature(result) != mime:
+                    raise FileRejected("IMAGE_OUTPUT")
+                output = sealed_snapshot(result)
+                try:
+                    output_scan = self.scanner.scan(output)
+                    run_parser(output, "image-check", limits=IMAGE_LIMITS)
+                finally:
+                    os.close(output)
             accepted = VerifiedImage(
                 key,
                 mime,
@@ -221,8 +332,8 @@ class ImagePipeline:
                 mime,
                 len(data),
                 evidence["checksum_sha256"],
-                ScanStamp(**evidence["original_scan"]),
-                ScanStamp(**evidence["output_scan"]),
+                _valid_stamp(evidence["original_scan"]),
+                _valid_stamp(evidence["output_scan"]),
             ), data
         except FileRejected:
             raise
@@ -231,14 +342,27 @@ class ImagePipeline:
 
     def metadata(self, key: str) -> VerifiedImage:
         valid_key(key)
-        with self._areas() as (_, verified, receipts):
+        with (
+            self._areas() as (_, verified, receipts),
+            self._open_revoked_area() as revoked,
+        ):
+            _reject_if_revoked_entry(revoked, key)
             return self._checked(verified, receipts, key)[0]
+
+    def is_revoked(self, key: str) -> bool:
+        try:
+            valid_key(key)
+            with self._open_revoked_area() as revoked:
+                return _revoked_in_areas(revoked, key)
+        except (FileRejected, OSError):
+            return False
 
     @contextmanager
     def prepare(self, key: str) -> Iterator[tuple[VerifiedImage, int]]:
-        """Fresh scan/full decode, sealed snapshot and exit integrity check.
+        """Verified-storage read snapshot with strict metadata/receipt/SHA-256 checks.
 
-        Complete expensive work before acquiring any catalog/staff row locks.
+        Upload (accept()) owns double AV scanning and isolated Pillow re-encoding.
+        Complete storage reads before acquiring any catalog/staff row locks.
         Exit this context inside the binding UoW, before its commit.
         """
         valid_key(key)
@@ -246,12 +370,13 @@ class ImagePipeline:
             # Queued calls must not retain a full image or sealed snapshot.
             with self.admission.acquire():
                 _, verified, receipts = prepared.enter_context(self._areas())
+                revoked = prepared.enter_context(self._open_revoked_area())
+                _reject_if_revoked_entry(revoked, key)
                 metadata, data = self._checked(verified, receipts, key)
                 descriptor = sealed_snapshot(data)
                 prepared.callback(os.close, descriptor)
                 del data
-                self.scanner.scan(descriptor)
-                run_parser(descriptor, "image-check", limits=IMAGE_LIMITS)
             yield metadata, descriptor
+            _reject_if_revoked_entry(revoked, key)
             if self._checked(verified, receipts, key)[0] != metadata:
                 raise FileRejected("FILE_CHANGED")

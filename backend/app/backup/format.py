@@ -22,7 +22,7 @@ MAX_ARCHIVE = 256 * 1024**2
 SHA = r"^[a-f0-9]{64}$"
 PATH = re.compile(
     r"^(?:documents/(?:verified|receipts)/[a-f0-9]{64}"
-    r"|images/(?:verified|receipts)/[a-f0-9]{64}\.(?:jpg|png))$"
+    r"|images/(?:verified|receipts|revoked)/[a-f0-9]{64}\.(?:jpg|png))$"
 )
 
 
