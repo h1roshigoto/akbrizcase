@@ -890,3 +890,61 @@ def test_rescan_quarantine_immediately_blocks_get_and_304(
             ).status_code
             == 304
         )
+
+
+def test_admin_can_directly_replace_quarantined_image_but_not_unrevoked_corrupt(
+    read_client: TestClient,
+    staff_database: Database,
+    images: ImagePipeline,
+) -> None:
+    identity = actor(read_client, staff_database)
+    row = replace(
+        staff_database,
+        identity,
+        images,
+        item(staff_database, "product"),
+        color="red",
+    )
+    assert row.image_key is not None
+    old_url = url(row)
+    old_bytes = (images.root / "images/verified" / row.image_key).read_bytes()
+    needle = old_bytes[len(old_bytes) // 2 : len(old_bytes) // 2 + 16]
+    sig_file = images.scanner.database / "test.ndb"
+    sig_file.write_text(
+        sig_file.read_text() + f"R05.Replace.Revoked:0:*:{needle.hex()}\n"
+    )
+
+    report = rescan_verified_images(images, quarantine_failed=True)
+    assert report.quarantined == 1
+    with serving(images):
+        assert read_client.get(old_url).status_code == 404
+
+    updated = replace(staff_database, identity, images, row, color="green")
+    assert updated.revision == row.revision + 1
+    assert updated.image_key is not None and updated.image_key != row.image_key
+    new_bytes = (images.root / "images/verified" / updated.image_key).read_bytes()
+    new_etag = f'"{hashlib.sha256(new_bytes).hexdigest()}"'
+    with serving(images):
+        assert read_client.get(old_url).status_code == 404
+        assert read_client.get(url(updated)).status_code == 200
+        assert (
+            read_client.get(
+                url(updated), headers={"If-None-Match": new_etag}
+            ).status_code
+            == 304
+        )
+
+    other = replace(
+        staff_database,
+        identity,
+        images,
+        item(staff_database, "service"),
+        color="blue",
+    )
+    assert other.image_key is not None
+    corrupt_path = images.root / "images/verified" / other.image_key
+    corrupt_path.chmod(0o600)
+    corrupt_path.write_bytes(picture(color="red"))
+    corrupt_path.chmod(0o400)
+    with pytest.raises(FileRejected, match="FILE_CHANGED"):
+        replace(staff_database, identity, images, other, color="green")

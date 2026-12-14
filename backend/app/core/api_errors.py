@@ -1,5 +1,6 @@
 """Sanitized HTTP errors and server-generated canonical request identifiers."""
 
+import re
 import secrets
 from time import monotonic
 from uuid import UUID, uuid4
@@ -19,6 +20,12 @@ from app.core.rate_limits import RateLimited
 from app.core.release import release_denied
 from app.core.timing import current, mark
 from app.schemas.common import ErrorDetail, ErrorEnvelope
+
+_PUBLIC_CATALOG_IMAGE_PATH = re.compile(
+    r"^/api/v1/catalog/items/"
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"/image/[a-f0-9]{64}\.(?:jpg|png)\Z"
+)
 
 
 def administrative_request(request: Request) -> bool:
@@ -102,10 +109,13 @@ def install_api_errors(app: FastAPI) -> None:
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         )
         if request.url.path.startswith("/api/v1/") or administrative_request(request):
-            if (
-                response.status_code not in (200, 304)
-                or "cache-control" not in response.headers
-            ):
+            allow_image_revalidation = (
+                request.method == "GET"
+                and response.status_code in (200, 304)
+                and _PUBLIC_CATALOG_IMAGE_PATH.fullmatch(request.url.path) is not None
+                and response.headers.get("cache-control") == "no-cache"
+            )
+            if not allow_image_revalidation:
                 response.headers["Cache-Control"] = "no-store"
         emit(
             "HTTP_REQUEST",

@@ -10,9 +10,10 @@ from sqlalchemy.orm import Session
 from app.core.auth import has_role
 from app.core.staff_models import StaffSession, StaffUser
 from app.core.staff_sessions import StaffIdentity
-from app.modules.catalog.images.pipeline import ImagePipeline
+from app.modules.catalog.images.pipeline import ImagePipeline, VerifiedImage
 from app.modules.catalog.models import CatalogItem
 from app.modules.catalog.write_service import CatalogRejected, CatalogWriteService
+from app.modules.kb.files.process import FileRejected
 
 
 class CatalogImageService:
@@ -96,9 +97,14 @@ class CatalogImageService:
             with self.session.begin_nested():
                 self._authorize()
                 row = self._item(identifier, expected_revision)
-                current = (
-                    self.pipeline.metadata(row.image_key) if row.image_key else None
-                )
+                current: VerifiedImage | None = None
+                if row.image_key:
+                    try:
+                        current = self.pipeline.metadata(row.image_key)
+                    except FileRejected:
+                        if not self.pipeline.is_revoked(row.image_key):
+                            raise
+                        current = None
                 if current is None or (
                     current.mime,
                     current.size_bytes,

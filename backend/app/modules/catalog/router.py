@@ -95,14 +95,40 @@ def _if_none_match_matches(values: list[str], etag: str) -> bool:
     if not values or sum(len(value) for value in values) > 1024:
         return False
     for header_value in values:
-        for raw_token in header_value.split(","):
-            token = raw_token.strip()
-            if token == "*":
+        idx = 0
+        length = len(header_value)
+        while idx < length:
+            while idx < length and header_value[idx] in " \t,":
+                idx += 1
+            if idx >= length:
+                break
+            if header_value[idx] == "*":
+                end = idx + 1
+                while end < length and header_value[end] in " \t":
+                    end += 1
+                if end == length or header_value[end] == ",":
+                    return True
+                while end < length and header_value[end] != ",":
+                    end += 1
+                idx = end
+                continue
+            if header_value.startswith("W/", idx):
+                idx += 2
+            if idx >= length or header_value[idx] != '"':
+                while idx < length and header_value[idx] != ",":
+                    idx += 1
+                continue
+            close = header_value.find('"', idx + 1)
+            if close == -1:
+                break
+            candidate = header_value[idx : close + 1]
+            idx = close + 1
+            while idx < length and header_value[idx] in " \t":
+                idx += 1
+            if (idx == length or header_value[idx] == ",") and candidate == etag:
                 return True
-            if token.startswith("W/"):
-                token = token[2:].strip()
-            if token == etag:
-                return True
+            while idx < length and header_value[idx] != ",":
+                idx += 1
     return False
 
 

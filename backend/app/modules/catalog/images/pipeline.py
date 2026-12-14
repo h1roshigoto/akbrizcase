@@ -115,6 +115,36 @@ def _valid_stamp(raw: object) -> ScanStamp:
     )
 
 
+def _revoked_in_areas(quarantine_fd: int, receipts_fd: int, key: str) -> bool:
+    """Confirm receipt was revoked into quarantine and is absent from receipts."""
+    valid_key(key)
+    try:
+        os.lstat(key, dir_fd=receipts_fd)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
+    try:
+        descriptor = os.open(
+            f"{key}.revoked",
+            os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+            dir_fd=quarantine_fd,
+        )
+    except OSError:
+        return False
+    with os.fdopen(descriptor, "rb") as file:
+        metadata = os.fstat(file.fileno())
+        return (
+            stat.S_ISREG(metadata.st_mode)
+            and metadata.st_uid == os.geteuid()
+            and metadata.st_nlink == 1
+            and stat.S_IMODE(metadata.st_mode) == 0o400
+            and 0 < metadata.st_size <= 4096
+        )
+
+
 class ImagePipeline:
     def __init__(
         self,
@@ -125,11 +155,7 @@ class ImagePipeline:
     ) -> None:
         self.root = root
         self.scanner = _scanner if _scanner is not None else ClamAV()
-        self.admission = (
-            _admission
-            if _admission is not None
-            else FileAdmission(root, max_concurrent=4)
-        )
+        self.admission = _admission if _admission is not None else FileAdmission(root)
 
     @classmethod
     def from_environment(cls) -> "ImagePipeline":
@@ -265,6 +291,14 @@ class ImagePipeline:
         valid_key(key)
         with self._areas() as (_, verified, receipts):
             return self._checked(verified, receipts, key)[0]
+
+    def is_revoked(self, key: str) -> bool:
+        try:
+            valid_key(key)
+            with self._areas() as (quarantine, _, receipts):
+                return _revoked_in_areas(quarantine, receipts, key)
+        except (FileRejected, OSError):
+            return False
 
     @contextmanager
     def prepare(self, key: str) -> Iterator[tuple[VerifiedImage, int]]:

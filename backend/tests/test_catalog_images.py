@@ -17,11 +17,14 @@ from test_files_acceptance import INFECTED, SyntheticClamAV
 from app.modules.catalog.images import pipeline as image_module
 from app.modules.catalog.images import rescan as rescan_module
 from app.modules.catalog.images.pipeline import IMAGE_LIMITS, MAX_BYTES, ImagePipeline
-from app.modules.catalog.images.rescan import rescan_verified_images
+from app.modules.catalog.images.rescan import (
+    check_rescan_freshness,
+    rescan_verified_images,
+)
 from app.modules.kb.files.admission import FileAdmission
 from app.modules.kb.files.process import FileRejected
 from app.modules.kb.files.sandbox import run_parser, sealed_snapshot
-from app.modules.kb.files.scanner import ClamAV
+from app.modules.kb.files.scanner import ClamAV, ScanStamp
 
 pytestmark = pytest.mark.file_acceptance
 
@@ -542,7 +545,7 @@ def test_rescan_stale_cvd_fails_closed_without_quarantining_clean_images(
 def test_rescan_redecode_failure_and_tampered_file_quarantined(
     images: ImagePipeline, monkeypatch: MonkeyPatch
 ) -> None:
-    images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
 
     def broken_parser(*args: object, **kwargs: object) -> bytes:
         raise FileRejected("PARSER_REJECTED")
@@ -553,8 +556,10 @@ def test_rescan_redecode_failure_and_tampered_file_quarantined(
     )
     assert redecode_report.ok is False
     assert redecode_report.failed == 1
-    assert redecode_report.quarantined == 1
+    assert redecode_report.quarantined == 0
     assert redecode_report.failures[0].reason == "PARSER_REJECTED"
+    assert redecode_report.failures[0].quarantined is False
+    assert (images.root / "images/receipts" / accepted.image_key).is_file()
     monkeypatch.undo()
 
     tampered = images.accept(
@@ -610,3 +615,142 @@ def test_rescan_cli_exit_codes_and_safe_json(
     assert stale_payload["ok"] is False
     assert stale_payload["scanner_error"] == "SIGNATURES_STALE"
     assert str(images.root) not in stale_out
+
+
+def test_rescan_is_idempotent_for_revoked_and_flags_missing_receipt(
+    images: ImagePipeline,
+) -> None:
+    clean = images.accept(
+        io.BytesIO(picture(color="red")), filename="clean.png", mime="image/png"
+    )
+    threat = images.accept(
+        io.BytesIO(picture(color="blue")), filename="threat.png", mime="image/png"
+    )
+    threat_bytes = (images.root / "images/verified" / threat.image_key).read_bytes()
+    needle = threat_bytes[len(threat_bytes) // 2 : len(threat_bytes) // 2 + 16]
+    (images.scanner.database / "test.ndb").write_text(
+        f"MVP025.Safe.Test:0:*:{INFECTED.hex()}\nR05.Idem.Threat:0:*:{needle.hex()}\n"
+    )
+    first = rescan_verified_images(images, quarantine_failed=True)
+    assert first.ok is False and first.quarantined == 1
+
+    second = rescan_verified_images(images, quarantine_failed=True)
+    assert second.ok is True
+    assert second.scanned == 1
+    assert second.clean == 1
+    assert second.already_revoked == 1
+    assert second.failed == 0
+    assert second.quarantined == 0
+    assert (images.root / "images/rescan_state.json").is_file()
+
+    (images.root / "images/receipts" / clean.image_key).unlink()
+    missing = rescan_verified_images(images, quarantine_failed=False)
+    assert missing.ok is False
+    assert missing.already_revoked == 1
+    assert missing.failed == 1
+    assert missing.failures[0].image_key == clean.image_key
+    assert missing.failures[0].reason == "STORAGE_FILE"
+
+
+def test_rescan_aborts_on_mid_run_cvd_generation_change_and_retries(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    images.accept(io.BytesIO(picture(color="red")), filename="a.png", mime="image/png")
+    images.accept(io.BytesIO(picture(color="blue")), filename="b.png", mime="image/png")
+    original_scan = images.scanner.scan
+    calls = 0
+
+    def switch_after_first(descriptor: int):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        stamp = original_scan(descriptor)
+        if calls == 1:
+            return ScanStamp(
+                checked_at=stamp.checked_at,
+                database_version="synthetic-next",
+                signatures_at=stamp.signatures_at,
+            )
+        return stamp
+
+    monkeypatch.setattr(images.scanner, "scan", switch_after_first)
+    aborted = rescan_verified_images(images, quarantine_failed=True)
+    assert aborted.ok is False
+    assert aborted.scanner_error == "SIGNATURES_CHANGED"
+    assert aborted.quarantined == 0
+    assert not (images.root / "images/rescan_state.json").exists()
+
+    calls = 0
+    retried = rescan_verified_images(images, quarantine_failed=True, retries=1)
+    assert retried.ok is True
+    assert retried.scanner_error is None
+    assert retried.scanned == 2
+    assert retried.clean == 2
+    assert (images.root / "images/rescan_state.json").is_file()
+
+
+def test_rescan_uses_admission_and_handles_pipeline_busy(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    admission = FileAdmission(images.root, max_concurrent=1, wait_timeout=0.05)
+    monkeypatch.setattr(images, "admission", admission)
+    monkeypatch.setattr(
+        ImagePipeline, "from_environment", classmethod(lambda cls: images)
+    )
+    with admission.acquire():
+        report = rescan_verified_images(images, quarantine_failed=True)
+        assert report.ok is False
+        assert report.scanner_error == "PIPELINE_BUSY"
+        assert report.quarantined == 0
+        assert rescan_module.main(["--quarantine-failed"]) == 2
+
+
+def test_rescan_state_persistence_if_needed_and_freshness_check(
+    images: ImagePipeline,
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        ImagePipeline, "from_environment", classmethod(lambda cls: images)
+    )
+    images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+
+    assert rescan_module.main(["--check-freshness", "--max-age-hours", "24"]) == 2
+    initial = json.loads(capsys.readouterr().out)
+    assert initial["ok"] is False and initial["reason"] == "RESCAN_REQUIRED"
+
+    assert rescan_module.main(["--if-needed", "--quarantine-failed"]) == 0
+    first_run = json.loads(capsys.readouterr().out)
+    assert first_run["ok"] is True
+    assert first_run["skipped"] is False
+    assert first_run["scanned"] == 1
+    assert first_run["completed_at"] is not None
+
+    assert rescan_module.main(["--check-freshness", "--max-age-hours", "24"]) == 0
+    fresh = json.loads(capsys.readouterr().out)
+    assert fresh["ok"] is True
+
+    with monkeypatch.context() as skip_guard:
+        skip_guard.setattr(
+            images.scanner,
+            "scan",
+            lambda _: pytest.fail("skipped --if-needed must not invoke scanner"),
+        )
+        assert rescan_module.main(["--if-needed"]) == 0
+        skipped = json.loads(capsys.readouterr().out)
+        assert skipped["ok"] is True and skipped["skipped"] is True
+
+    state_path = images.root / "images/rescan_state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    overdue = check_rescan_freshness(
+        images, max_age_hours=1, now=state["completed_at"] + 3601
+    )
+    assert overdue["ok"] is False and overdue["reason"] == "RESCAN_OVERDUE"
+
+    state_path.unlink()
+    assert rescan_module.main(["--check-freshness"]) == 2
+    after_restore = json.loads(capsys.readouterr().out)
+    assert after_restore["reason"] == "RESCAN_REQUIRED"
+    assert rescan_module.main(["--if-needed", "--redecode"]) == 0
+    reverified = json.loads(capsys.readouterr().out)
+    assert reverified["skipped"] is False and reverified["scanned"] == 1
