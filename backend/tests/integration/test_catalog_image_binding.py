@@ -32,6 +32,7 @@ from app.main import app
 from app.modules.catalog.image_service import CatalogImageService
 from app.modules.catalog.images import pipeline as pipeline_module
 from app.modules.catalog.images.pipeline import ImagePipeline
+from app.modules.catalog.images.rescan import rescan_verified_images
 from app.modules.catalog.models import CatalogItem
 from app.modules.catalog.router import image_pipeline
 from app.modules.catalog.write_dto import ItemState
@@ -825,3 +826,67 @@ def test_get_supports_etag_304_and_revokes_immediately(
         )
         assert tampered_response.status_code == 404
         assert tampered_response.headers["cache-control"] == "no-store"
+
+
+def test_rescan_quarantine_immediately_blocks_get_and_304(
+    read_client: TestClient,
+    staff_database: Database,
+    images: ImagePipeline,
+) -> None:
+    identity = actor(read_client, staff_database)
+    safe_row = replace(
+        staff_database,
+        identity,
+        images,
+        item(staff_database, "product"),
+        color="red",
+    )
+    threat_row = replace(
+        staff_database,
+        identity,
+        images,
+        item(staff_database, "service"),
+        color="blue",
+    )
+    assert safe_row.image_key is not None and threat_row.image_key is not None
+    safe_bytes = (images.root / "images/verified" / safe_row.image_key).read_bytes()
+    threat_bytes = (images.root / "images/verified" / threat_row.image_key).read_bytes()
+    safe_etag = f'"{hashlib.sha256(safe_bytes).hexdigest()}"'
+    threat_etag = f'"{hashlib.sha256(threat_bytes).hexdigest()}"'
+
+    with serving(images):
+        assert read_client.get(url(threat_row)).status_code == 200
+        assert (
+            read_client.get(
+                url(threat_row), headers={"If-None-Match": threat_etag}
+            ).status_code
+            == 304
+        )
+
+        needle = threat_bytes[len(threat_bytes) // 2 : len(threat_bytes) // 2 + 16]
+        sig_file = images.scanner.database / "test.ndb"
+        sig_file.write_text(
+            sig_file.read_text() + f"R05.PG.Threat:0:*:{needle.hex()}\n"
+        )
+        report = rescan_verified_images(images, quarantine_failed=True)
+        assert report.ok is False
+        assert report.quarantined == 1
+        assert report.failures[0].image_key == threat_row.image_key
+
+        blocked_get = read_client.get(url(threat_row))
+        assert blocked_get.status_code == 404
+        assert blocked_get.headers["cache-control"] == "no-store"
+
+        blocked_304 = read_client.get(
+            url(threat_row), headers={"If-None-Match": threat_etag}
+        )
+        assert blocked_304.status_code == 404
+        assert blocked_304.headers["cache-control"] == "no-store"
+
+        assert read_client.get(url(safe_row)).status_code == 200
+        assert (
+            read_client.get(
+                url(safe_row), headers={"If-None-Match": safe_etag}
+            ).status_code
+            == 304
+        )

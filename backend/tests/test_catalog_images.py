@@ -15,7 +15,9 @@ from pytest import MonkeyPatch
 from test_files_acceptance import INFECTED, SyntheticClamAV
 
 from app.modules.catalog.images import pipeline as image_module
+from app.modules.catalog.images import rescan as rescan_module
 from app.modules.catalog.images.pipeline import IMAGE_LIMITS, MAX_BYTES, ImagePipeline
+from app.modules.catalog.images.rescan import rescan_verified_images
 from app.modules.kb.files.admission import FileAdmission
 from app.modules.kb.files.process import FileRejected
 from app.modules.kb.files.sandbox import run_parser, sealed_snapshot
@@ -461,3 +463,150 @@ def test_prepare_rejects_invalid_scan_receipt_metadata(
     with pytest.raises(FileRejected, match="EVIDENCE_INVALID"):
         with images.prepare(accepted.image_key):
             pytest.fail("invalid scan receipt must never yield")
+
+
+def test_rescan_clean_and_redecode(images: ImagePipeline) -> None:
+    first = images.accept(
+        io.BytesIO(picture("JPEG")), filename="a.jpg", mime="image/jpeg"
+    )
+    second = images.accept(
+        io.BytesIO(picture("PNG")), filename="b.png", mime="image/png"
+    )
+    report = rescan_verified_images(images, redecode=True)
+    assert report.ok is True
+    assert report.scanner_error is None
+    assert report.database_version == "synthetic-only"
+    assert report.scanned == 2
+    assert report.clean == 2
+    assert report.failed == 0
+    assert report.quarantined == 0
+    assert report.failures == ()
+    for key in (first.image_key, second.image_key):
+        with images.prepare(key):
+            pass
+
+
+def test_rescan_quarantines_newly_detected_infected_image(
+    images: ImagePipeline,
+) -> None:
+    clean = images.accept(
+        io.BytesIO(picture(color="red")), filename="clean.png", mime="image/png"
+    )
+    threat = images.accept(
+        io.BytesIO(picture(color="blue")), filename="threat.png", mime="image/png"
+    )
+    threat_bytes = (images.root / "images/verified" / threat.image_key).read_bytes()
+    needle = threat_bytes[len(threat_bytes) // 2 : len(threat_bytes) // 2 + 16]
+    (images.scanner.database / "test.ndb").write_text(
+        f"MVP025.Safe.Test:0:*:{INFECTED.hex()}\nR05.Rescan.Threat:0:*:{needle.hex()}\n"
+    )
+
+    report = rescan_verified_images(images, quarantine_failed=True)
+    assert report.ok is False
+    assert report.scanner_error is None
+    assert report.scanned == 2
+    assert report.clean == 1
+    assert report.failed == 1
+    assert report.quarantined == 1
+    assert len(report.failures) == 1
+    assert report.failures[0].image_key == threat.image_key
+    assert report.failures[0].reason == "SCANNER_INFECTED"
+    assert report.failures[0].quarantined is True
+
+    assert (images.root / "images/verified" / threat.image_key).is_file()
+    assert not (images.root / "images/receipts" / threat.image_key).exists()
+    assert (images.root / "images/quarantine" / f"{threat.image_key}.revoked").is_file()
+    with pytest.raises(FileRejected):
+        with images.prepare(threat.image_key):
+            pytest.fail("quarantined image must never prepare")
+    with images.prepare(clean.image_key) as (metadata, _):
+        assert metadata == clean
+
+
+def test_rescan_stale_cvd_fails_closed_without_quarantining_clean_images(
+    images: ImagePipeline,
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    os.utime(images.scanner.database / "test.ndb", (1, 1))
+
+    report = rescan_verified_images(images, quarantine_failed=True)
+    assert report.ok is False
+    assert report.scanner_error == "SIGNATURES_STALE"
+    assert report.quarantined == 0
+    assert report.failures == ()
+    assert (images.root / "images/receipts" / accepted.image_key).is_file()
+    with images.prepare(accepted.image_key) as (metadata, _):
+        assert metadata == accepted
+
+
+def test_rescan_redecode_failure_and_tampered_file_quarantined(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+
+    def broken_parser(*args: object, **kwargs: object) -> bytes:
+        raise FileRejected("PARSER_REJECTED")
+
+    monkeypatch.setattr(rescan_module, "run_parser", broken_parser)
+    redecode_report = rescan_verified_images(
+        images, redecode=True, quarantine_failed=True
+    )
+    assert redecode_report.ok is False
+    assert redecode_report.failed == 1
+    assert redecode_report.quarantined == 1
+    assert redecode_report.failures[0].reason == "PARSER_REJECTED"
+    monkeypatch.undo()
+
+    tampered = images.accept(
+        io.BytesIO(picture(color="blue")), filename="b.png", mime="image/png"
+    )
+    path = images.root / "images/verified" / tampered.image_key
+    path.chmod(0o600)
+    path.write_bytes(picture(color="green"))
+    path.chmod(0o400)
+    tampered_report = rescan_verified_images(
+        images, keys=[tampered.image_key], quarantine_failed=True
+    )
+    assert tampered_report.ok is False
+    assert tampered_report.failed == 1
+    assert tampered_report.quarantined == 1
+    assert tampered_report.failures[0].reason == "FILE_CHANGED"
+
+
+def test_rescan_cli_exit_codes_and_safe_json(
+    images: ImagePipeline,
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        ImagePipeline, "from_environment", classmethod(lambda cls: images)
+    )
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+
+    assert rescan_module.main(["--redecode"]) == 0
+    clean_out = capsys.readouterr().out
+    clean_payload = json.loads(clean_out)
+    assert clean_payload["ok"] is True
+    assert clean_payload["scanned"] == 1
+    assert str(images.root) not in clean_out
+
+    verified_bytes = (images.root / "images/verified" / accepted.image_key).read_bytes()
+    needle = verified_bytes[len(verified_bytes) // 2 : len(verified_bytes) // 2 + 16]
+    (images.scanner.database / "test.ndb").write_text(
+        f"MVP025.Safe.Test:0:*:{INFECTED.hex()}\nR05.Cli.Threat:0:*:{needle.hex()}\n"
+    )
+    assert rescan_module.main(["--quarantine-failed"]) == 1
+    fail_out = capsys.readouterr().out
+    fail_payload = json.loads(fail_out)
+    assert fail_payload["ok"] is False
+    assert fail_payload["quarantined"] == 1
+    assert fail_payload["failures"][0]["reason"] == "SCANNER_INFECTED"
+    assert str(images.root) not in fail_out
+
+    os.utime(images.scanner.database / "test.ndb", (1, 1))
+    assert rescan_module.main([]) == 2
+    stale_out = capsys.readouterr().out
+    stale_payload = json.loads(stale_out)
+    assert stale_payload["ok"] is False
+    assert stale_payload["scanner_error"] == "SIGNATURES_STALE"
+    assert str(images.root) not in stale_out
