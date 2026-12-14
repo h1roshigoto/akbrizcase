@@ -579,6 +579,30 @@ def _run_rescan_once(
                         _unlink_receipt_if_present(receipts, key)
                         already_revoked += 1
                         continue
+                    try:
+                        os.lstat(key, dir_fd=revoked)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        scanned += 1
+                        failures.append(
+                            RescanFailure(
+                                image_key=key,
+                                reason="STORAGE_FILE",
+                                quarantined=False,
+                            )
+                        )
+                        continue
+                    else:
+                        scanned += 1
+                        failures.append(
+                            RescanFailure(
+                                image_key=key,
+                                reason="EVIDENCE_INVALID",
+                                quarantined=False,
+                            )
+                        )
+                        continue
                     scanned += 1
                     try:
                         with pipeline.heavy_admission.acquire():

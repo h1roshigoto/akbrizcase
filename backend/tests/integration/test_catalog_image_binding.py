@@ -1033,3 +1033,35 @@ def test_revoked_tombstone_with_leftover_receipt_blocks_http_and_allows_replace(
     with serving(images):
         assert read_client.get(old_url).status_code == 404
         assert read_client.get(url(updated)).status_code == 200
+
+
+def test_invalid_tombstone_with_clean_payload_returns_404_and_fails_rescan(
+    read_client: TestClient,
+    staff_database: Database,
+    images: ImagePipeline,
+) -> None:
+    identity = actor(read_client, staff_database)
+    row = replace(
+        staff_database,
+        identity,
+        images,
+        item(staff_database, "product"),
+        color="red",
+    )
+    assert row.image_key is not None
+    revoked_path = images.root / "images/revoked" / row.image_key
+    revoked_path.parent.mkdir(mode=0o700, exist_ok=True)
+    revoked_path.write_bytes(b"{broken")
+    revoked_path.chmod(0o400)
+
+    with serving(images):
+        resp = read_client.get(url(row))
+        assert resp.status_code == 404
+        assert resp.headers["cache-control"] == "no-store"
+
+    report = rescan_verified_images(images)
+    assert report.ok is False
+    assert report.clean == 0
+    assert report.failed == 1
+    assert report.failures[0].reason == "EVIDENCE_INVALID"
+    assert (images.root / "images/receipts" / row.image_key).is_file()

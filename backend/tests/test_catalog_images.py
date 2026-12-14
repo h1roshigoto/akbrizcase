@@ -1089,3 +1089,30 @@ def test_rescan_cleans_abandoned_revoked_temp_file_without_ignoring_corrupt_entr
     assert rejected.failed == 1
     assert rejected.failures[0].reason == "IMAGE_KEY"
     assert corrupt_entry.is_file()
+
+
+def test_rescan_flags_invalid_tombstone_even_with_clean_payload_and_receipt(
+    images: ImagePipeline,
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    baseline = rescan_verified_images(images, if_needed=True, redecode=True)
+    assert baseline.ok is True
+    assert check_rescan_freshness(images)["ok"] is True
+
+    revoked_path = images.root / "images/revoked" / accepted.image_key
+    revoked_path.parent.mkdir(mode=0o700, exist_ok=True)
+    revoked_path.write_bytes(b"{corrupt-tombstone")
+    revoked_path.chmod(0o400)
+
+    report = rescan_verified_images(images)
+    assert report.ok is False
+    assert report.clean == 0
+    assert report.failed == 1
+    assert report.failures[0].image_key == accepted.image_key
+    assert report.failures[0].reason == "EVIDENCE_INVALID"
+    assert not (images.root / "images/rescan_state.json").exists()
+    assert check_rescan_freshness(images)["ok"] is False
+    assert images.is_revoked(accepted.image_key) is False
+    with pytest.raises(FileRejected, match="EVIDENCE_INVALID"):
+        with images.prepare(accepted.image_key):
+            pytest.fail("invalid tombstone must fail closed")
