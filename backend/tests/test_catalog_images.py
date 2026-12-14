@@ -1062,3 +1062,30 @@ def test_rescan_initial_clamav_timeout_and_crash_clear_freshness_and_keep_redeco
         assert after_crash.skipped is False
         assert redecode_calls == 1
         assert check_rescan_freshness(images)["redecoded"] is True
+
+
+def test_rescan_cleans_abandoned_revoked_temp_file_without_ignoring_corrupt_entries(
+    images: ImagePipeline,
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    temp_path = images.root / "images/revoked" / f".{accepted.image_key}.tmp.99999"
+    temp_path.parent.mkdir(mode=0o700, exist_ok=True)
+    temp_path.write_bytes(b"{partial")
+    temp_path.chmod(0o600)
+
+    cleaned = rescan_verified_images(images)
+    assert cleaned.ok is True
+    assert cleaned.scanned == 1
+    assert cleaned.clean == 1
+    assert cleaned.failed == 0
+    assert not temp_path.exists()
+
+    corrupt_entry = images.root / "images/revoked/bogus-entry.txt"
+    corrupt_entry.write_bytes(b"{not-a-valid-revoked-entry")
+    corrupt_entry.chmod(0o400)
+
+    rejected = rescan_verified_images(images)
+    assert rejected.ok is False
+    assert rejected.failed == 1
+    assert rejected.failures[0].reason == "IMAGE_KEY"
+    assert corrupt_entry.is_file()

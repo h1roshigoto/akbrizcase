@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import stat
 import sys
 from collections.abc import Iterable, Iterator
@@ -28,6 +29,7 @@ DEFAULT_MAX_AGE_HOURS = 24
 POLICY_VERSION = "r05-v1"
 RESCAN_LOCK_FILENAME = "rescan.lock"
 STATE_FILENAME = "rescan_state.json"
+_REVOKED_TEMP_RE = re.compile(r"^\.[a-f0-9]{64}\.(?:jpg|png)\.tmp\.[0-9]{1,10}$")
 
 # PARSER_REJECTED is intentionally excluded: run_parser maps any non-zero exit
 # (including resource failures) to PARSER_REJECTED, so it must not auto-quarantine.
@@ -358,6 +360,23 @@ def _unlink_receipt_if_present(receipts_fd: int, key: str) -> None:
     os.fsync(receipts_fd)
 
 
+def _cleanup_abandoned_revoked_temps(revoked_fd: int) -> None:
+    """Remove abandoned atomic tombstone staging files left by a crashed rescan."""
+    cleaned = False
+    for entry in sorted(os.listdir(revoked_fd)):
+        if _REVOKED_TEMP_RE.fullmatch(entry) is None:
+            continue
+        try:
+            info = os.lstat(entry, dir_fd=revoked_fd)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid():
+            os.unlink(entry, dir_fd=revoked_fd)
+            cleaned = True
+    if cleaned:
+        os.fsync(revoked_fd)
+
+
 def _revoke_receipt(
     revoked_fd: int, receipts_fd: int, key: str, *, reason: str
 ) -> bool:
@@ -505,6 +524,8 @@ def _run_rescan_once(
                 pipeline._areas() as (_quarantine, verified, receipts),
                 pipeline._open_revoked_area() as revoked,
             ):
+                if keys is None:
+                    _cleanup_abandoned_revoked_temps(revoked)
                 verified_keys = sorted(os.listdir(verified)) if keys is None else keys
                 revoked_only_keys = (
                     [
