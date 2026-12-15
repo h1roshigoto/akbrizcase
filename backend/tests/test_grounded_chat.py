@@ -291,7 +291,8 @@ def test_sanitize_answer_text_and_query_tokens() -> None:
     uid1 = "dc36596b-1b4c-43e1-99c3-290897742600"
     uid2 = "4688e4c5-1f94-408e-9625-e77d1bddae8d"
     raw = (
-        f"1. Кабель D-SUB ({uid1} — 13000.00 RUB).\n"
+        f"1. **Кабель D-SUB** ({uid1} — 13000.00 RUB).\n"
+        f'Цитируемые фрагменты: ["{uid1}", "{uid2}"]\n'
         f"2. Выезд специалиста 7000.00 RUB ({uid2}).\n"
         f"3. Плата [{uid1}]"
     )

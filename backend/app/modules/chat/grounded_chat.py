@@ -73,6 +73,10 @@ _UUID_BRACKETED_RE = re.compile(rf"\s*[\(\[]\s*{_UUID_HEX}\s*[\)\]]")
 _UUID_OPENING_RE = re.compile(rf"([\(\[])\s*{_UUID_HEX}\s*(?:[-—:,]\s*)?")
 _UUID_BARE_RE = re.compile(rf"(?:\s*[-—:,])?\s*\b{_UUID_HEX}\b")
 _EMPTY_PARENS_RE = re.compile(r"\(\s*\)|\[\s*\]")
+_CITED_FRAGMENT_LINE_RE = re.compile(
+    r"^\s*Цитируем(?:ый|ые)\s+фрагмент(?:ы)?\s*:.*$",
+    re.IGNORECASE,
+)
 _MULTISPACE_RE = re.compile(r"[ \t]{2,}")
 _SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.,!?;:])")
 
@@ -154,10 +158,13 @@ def _query_tokens(question: str) -> list[str]:
 
 
 def _sanitize_answer_text(text: str) -> str:
-    """Strip accidentally emitted UUIDs while preserving newlines and prices."""
+    """Strip leaked UUIDs, citation-label artifacts and ** bold markers."""
     cleaned_lines: list[str] = []
     for raw_line in text.splitlines():
-        line = _UUID_BRACKETED_RE.sub("", raw_line)
+        if _CITED_FRAGMENT_LINE_RE.match(raw_line):
+            continue
+        line = raw_line.replace("**", "")
+        line = _UUID_BRACKETED_RE.sub("", line)
         line = _UUID_OPENING_RE.sub(r"\1", line)
         line = _UUID_BARE_RE.sub("", line)
         line = _EMPTY_PARENS_RE.sub("", line)

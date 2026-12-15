@@ -270,7 +270,12 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
             "user",
         ]
         assert sent_messages[1]["content"] == "Привет!"
-        assert sent_messages[2]["content"] == "Здравствуйте!"
+        assert json.loads(sent_messages[2]["content"]) == {
+            "answer": "Здравствуйте!",
+            "cited_section_ids": [],
+            "cited_item_ids": [],
+            "needs_handoff": False,
+        }
         user_payload = json.loads(sent_messages[3]["content"])
         assert list(user_payload.keys()) == [
             "fragments",
