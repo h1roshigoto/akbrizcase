@@ -320,8 +320,8 @@ def test_persisted_detail_snapshots_consent_history_and_no_get_writes(
         assert literal_present
         assert ATTACK not in page.text and "<img src=x" not in page.text
         assert "CHANGED CURRENT CATALOG" not in page.text
-        assert DEMO_VERSION in page.text and "System" in page.text
-        assert "Requires quotation" in page.text or "Not applicable" in page.text
+        assert DEMO_VERSION in page.text and "Система" in page.text
+        assert "Требуется расчёт" in page.text or "Не применимо" in page.text
         document = OrderHTML()
         document.feed(page.text)
         document.close()
@@ -367,7 +367,7 @@ def test_persisted_detail_snapshots_consent_history_and_no_get_writes(
     assert support_body["comment"] == ATTACK and support_body["items"] == []
     listing = read_client.get("/admin/orders")
     assert listing.status_code == 200 and html.escape(ATTACK) not in listing.text
-    assert "Current status" in listing.text
+    assert "Текущий статус" in listing.text
     assert read_client.get("/api/v1/admin/orders").status_code == 200
     assert business_rows(staff_database) == before
     hidden = (
@@ -405,7 +405,7 @@ def test_bounded_deterministic_list_filter_and_empty(
         "limit": 20,
         "offset": 0,
     }
-    assert "No orders found" in read_client.get("/admin/orders").text
+    assert "Заявки не найдены" in read_client.get("/admin/orders").text
     identifiers = [create(read_client, staff_database) for _ in range(4)]
     with staff_database.unit_of_work() as session:
         session.execute(update(Order).values(created_at=utc_now()))
@@ -433,7 +433,8 @@ def test_bounded_deterministic_list_filter_and_empty(
         )
     listing = read_client.get("/admin/orders?status=new&limit=1")
     assert (
-        'aria-label="Order pagination"' in listing.text and ">Next</a>" in listing.text
+        'aria-label="Навигация по страницам заявок"' in listing.text
+        and ">Далее</a>" in listing.text
     )
     assert "status=new" in listing.text
     for query in (
@@ -468,7 +469,7 @@ def test_absent_outbox_erased_pii_and_missing_ids(
         is None
     )
     assert (
-        "No retained notification record"
+        "Запись об уведомлении отсутствует"
         in read_client.get(f"/admin/orders/{identifier}").text
     )
     with staff_database.unit_of_work() as session:
@@ -506,7 +507,10 @@ def test_absent_outbox_erased_pii_and_missing_ids(
     assert result["consent"]["text_version"] == DEMO_VERSION
     assert result["history"][0]["reason"] is None
     page = read_client.get(f"/admin/orders/{identifier}")
-    assert "Personal data erased" in page.text and html.escape(ATTACK) not in page.text
+    assert (
+        "Персональные данные обезличены" in page.text
+        and html.escape(ATTACK) not in page.text
+    )
     for prefix in ("/admin/orders", "/api/v1/admin/orders"):
         for suffix, status in ((str(uuid4()), 404), ("malformed", 422)):
             response = read_client.get(f"{prefix}/{suffix}")

@@ -65,6 +65,13 @@ function CatalogChanges({
   ) : null
 }
 
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  new: 'Новая',
+  in_progress: 'В работе',
+  closed: 'Закрыта',
+  cancelled: 'Отменена',
+}
+
 function Receipt({ receipt, isSupport }: { receipt: OrderReceipt; isSupport: boolean }) {
   const amount = (v: OrderReceipt['items_total']) =>
     v === null ? 'Уточняется' : `${formatPrice(v)} RUB`
@@ -74,7 +81,7 @@ function Receipt({ receipt, isSupport }: { receipt: OrderReceipt; isSupport: boo
       <h1>Заявка №{receipt.number}</h1>
       <dl className="request-totals">
         <dt>Начальный статус</dt>
-        <dd>{receipt.status}</dd>
+        <dd>{ORDER_STATUS_LABELS[receipt.status] ?? receipt.status}</dd>
         {!isSupport && (
           <>
             <dt>Известная часть стоимости</dt>

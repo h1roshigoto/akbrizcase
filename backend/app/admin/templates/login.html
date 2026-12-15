@@ -38,13 +38,13 @@
       <h2>Вход для сотрудников</h2>
       <form class="form" method="post" action="/admin/auth/login">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <label class="f">Login
+        <label class="f">Логин
           <input class="in" name="login" autocomplete="username" required maxlength="64">
         </label>
-        <label class="f">Password
+        <label class="f">Пароль
           <input class="in" name="password" type="password" autocomplete="current-password" required maxlength="1024">
         </label>
-        <div><button class="btn" type="submit">Log in</button></div>
+        <div><button class="btn" type="submit">Войти</button></div>
       </form>
     </section>
   </div>

@@ -89,7 +89,7 @@ def rejected(request: Request, outcome: StaffOutcome) -> Response:
 
 
 class StaffView(StaffBaseView):
-    name = "Staff"
+    name = "Сотрудники"
     required_role = "admin"
 
     @expose("/staff", methods=["GET"], identity="staff")
@@ -192,9 +192,10 @@ class StaffView(StaffBaseView):
             # The outer middleware commits before this acknowledgement is sent.
             # Do not render the authenticated layout/CSRF token after self-disable.
             response = HTMLResponse(
-                '<!doctype html><html lang="en"><title>Access ended</title>'
-                "<p>Your account is disabled. All your sessions have ended.</p>"
-                '<a href="/admin/login">Sign in with another active account</a></html>'
+                '<!doctype html><html lang="ru"><title>Доступ прекращён</title>'
+                "<p>Ваша учётная запись отключена. Все ваши сессии завершены.</p>"
+                '<a href="/admin/login">Войти под другой активной '
+                "учётной записью</a></html>"
             )
             response.delete_cookie(
                 SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict"

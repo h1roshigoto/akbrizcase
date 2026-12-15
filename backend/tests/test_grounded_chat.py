@@ -298,9 +298,7 @@ def test_sanitize_answer_text_and_query_tokens() -> None:
     )
     cleaned = _sanitize_answer_text(raw)
     assert cleaned == (
-        "1. Кабель D-SUB (13000.00 RUB).\n"
-        "2. Выезд специалиста 7000.00 RUB.\n"
-        "3. Плата"
+        "1. Кабель D-SUB (13000.00 RUB).\n2. Выезд специалиста 7000.00 RUB.\n3. Плата"
     )
     assert uid1 not in cleaned and uid2 not in cleaned
 
@@ -326,17 +324,20 @@ def test_sanitize_answer_text_and_query_tokens() -> None:
     )
     assert cand is not None
     assert cand.answer == "Подойдёт плата."
-    assert run_grounded_llm(
-        _fake_client(
-            GroundedAnswer(
-                answer=str(sec_id),
-                cited_section_ids=[sec_id],
-                cited_item_ids=[],
-                needs_handoff=False,
-            )
-        ),
-        ctx,
-    ) is None
+    assert (
+        run_grounded_llm(
+            _fake_client(
+                GroundedAnswer(
+                    answer=str(sec_id),
+                    cited_section_ids=[sec_id],
+                    cited_item_ids=[],
+                    needs_handoff=False,
+                )
+            ),
+            ctx,
+        )
+        is None
+    )
 
     tokens = _query_tokens("не работают лампочки на мтдка01")
     assert "мтд-ка-01" in tokens

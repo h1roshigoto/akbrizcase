@@ -70,9 +70,15 @@ def preview_binding(
 def dependency_summaries(report: LifecycleReport) -> list[dict[str, object]]:
     """Explicit output projection: never render arbitrary service/JSONB payloads."""
     kinds = {
-        "equipment_models.manual_document_id": "Historical equipment manual links",
-        "catalog_item_models.evidence_section_id": "Affected applicability permissions",
-        "diag_tree_sources.section_id": "Diagnostic trees rechecked at read time",
+        "equipment_models.manual_document_id": (
+            "Исторические ссылки на руководства оборудования"
+        ),
+        "catalog_item_models.evidence_section_id": (
+            "Затронутые разрешения применимости"
+        ),
+        "diag_tree_sources.section_id": (
+            "Диагностические деревья с проверкой при чтении"
+        ),
     }
     result: list[dict[str, object]] = []
     dependencies = report.technical.get("dependencies", [])
@@ -147,7 +153,7 @@ def lifecycle(
 
 
 class DocumentsView(StaffBaseView):
-    name = "Documents"
+    name = "Документы"
     required_role = "admin"
 
     @expose("/documents", methods=["GET"], identity="documents")
@@ -180,7 +186,7 @@ class DocumentsView(StaffBaseView):
 
 
 class DocumentLifecycleView(StaffBaseView):
-    name = "Document lifecycle"
+    name = "Жизненный цикл документа"
     required_role = "admin"
 
     def is_visible(self, request: Request) -> bool:

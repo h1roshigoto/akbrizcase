@@ -135,7 +135,7 @@ _DOUBLE_KEY_QUOTE_RE = re.compile(
     r'""(answer|cited_section_ids|cited_item_ids|needs_handoff)"'
 )
 _OUTSIDE_LITERAL_NL_KEY_RE = re.compile(r'([,{])\s*(?:\\n)+\s*"')
-_OUTSIDE_LITERAL_NL_END_RE = re.compile(r'(?:\\n)+\s*}')
+_OUTSIDE_LITERAL_NL_END_RE = re.compile(r"(?:\\n)+\s*}")
 
 
 def _repair_json_glitches(text: str) -> str:

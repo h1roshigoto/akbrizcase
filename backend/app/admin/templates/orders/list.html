@@ -1,42 +1,42 @@
 {% extends "sqladmin/layout.html" %}
 {% from "orders/_money.html" import money %}
 {% block content %}
-<h2>Orders</h2>
+<h2>Заявки</h2>
 <form action="/admin/orders" method="get" class="mb-3">
-  <label for="status">Status</label>
+  <label for="status">Статус</label>
   <select id="status" name="status">
-    <option value="" disabled{% if status is none %} selected{% endif %}>All statuses (select to filter)</option>
+    <option value="" disabled{% if status is none %} selected{% endif %}>Все статусы (выберите для фильтрации)</option>
     {% for value in ['new', 'in_progress', 'closed', 'cancelled'] %}
-    <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ value }}</option>
+    <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ value|ru_order_status }}</option>
     {% endfor %}
   </select>
-  <label for="limit">Orders per page (1–100)</label>
+  <label for="limit">Заявок на странице (1–100)</label>
   <input id="limit" name="limit" type="number" min="1" max="100" value="{{ page.limit }}">
-  <button type="submit" class="btn btn-primary">Filter</button>
-  <a href="/admin/orders">All statuses</a>
+  <button type="submit" class="btn btn-primary">Применить фильтр</button>
+  <a href="/admin/orders">Все статусы</a>
 </form>
-<p>{{ page.total }} orders. Newest first. Read-only; amounts are preliminary.</p>
+<p>Всего заявок: {{ page.total }}. Сначала новые. Режим чтения; суммы являются предварительными.</p>
 <div class="table-responsive">
 <table class="table table-striped">
-  <caption>Persisted order summaries</caption>
-  <thead><tr><th scope="col">Number</th><th scope="col">Created (UTC)</th><th scope="col">Kind</th><th scope="col">Current status</th><th scope="col">Known subtotal</th><th scope="col">Items total</th><th scope="col">Delivery</th><th scope="col">Total</th></tr></thead>
+  <caption>Сохранённые сводки по заявкам</caption>
+  <thead><tr><th scope="col">Номер</th><th scope="col">Создана (МСК)</th><th scope="col">Тип</th><th scope="col">Текущий статус</th><th scope="col">Известная сумма</th><th scope="col">Сумма позиций</th><th scope="col">Доставка</th><th scope="col">Итого</th></tr></thead>
   <tbody>
   {% for order in page.items %}
   <tr>
-    <td><a href="/admin/orders/{{ order.id }}">{{ order.number }}</a></td>
-    <td>{{ order.created_at.isoformat() }}</td><td>{{ order.kind }}</td><td>{{ order.status }}</td>
+    <td><a href="/admin/orders/{{ order.id }}">№{{ order.number }}</a></td>
+    <td>{{ order.created_at|msk_dt }}</td><td>{{ order.kind|ru_order_kind }}</td><td>{{ order.status|ru_order_status }}</td>
     <td>{{ money(order.known_subtotal, order.currency) }}</td>
-    <td>{% if order.kind == 'support' %}Not applicable{% else %}{{ money(order.items_total, order.currency) }}{% endif %}</td>
-    <td>{{ order.delivery_status }}</td>
-    <td>{% if order.kind == 'support' %}Not applicable{% else %}{{ money(order.total_amount, order.currency) }}{% endif %}</td>
+    <td>{% if order.kind == 'support' %}Не применимо{% else %}{{ money(order.items_total, order.currency) }}{% endif %}</td>
+    <td>{{ order.delivery_status|ru_delivery_status }}</td>
+    <td>{% if order.kind == 'support' %}Не применимо{% else %}{{ money(order.total_amount, order.currency) }}{% endif %}</td>
   </tr>
-  {% else %}<tr><td colspan="8">No orders found.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="8">Заявки не найдены.</td></tr>{% endfor %}
   </tbody>
 </table>
 </div>
-<nav aria-label="Order pagination">
-  {% if page.offset > 0 %}<a href="/admin/orders?limit={{ page.limit }}&amp;offset={{ [0, page.offset - page.limit]|max }}{% if status %}&amp;status={{ status }}{% endif %}">Previous</a>{% endif %}
-  <span>Offset {{ page.offset }}</span>
-  {% if page.offset + page.limit < page.total and page.offset + page.limit <= 10000 %}<a href="/admin/orders?limit={{ page.limit }}&amp;offset={{ page.offset + page.limit }}{% if status %}&amp;status={{ status }}{% endif %}">Next</a>{% endif %}
+<nav aria-label="Навигация по страницам заявок">
+  {% if page.offset > 0 %}<a href="/admin/orders?limit={{ page.limit }}&amp;offset={{ [0, page.offset - page.limit]|max }}{% if status %}&amp;status={{ status }}{% endif %}">Назад</a>{% endif %}
+  <span>Смещение: {{ page.offset }}</span>
+  {% if page.offset + page.limit < page.total and page.offset + page.limit <= 10000 %}<a href="/admin/orders?limit={{ page.limit }}&amp;offset={{ page.offset + page.limit }}{% if status %}&amp;status={{ status }}{% endif %}">Далее</a>{% endif %}
 </nav>
 {% endblock %}

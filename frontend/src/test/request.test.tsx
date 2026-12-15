@@ -634,7 +634,7 @@ it.each([200, 201] as const)(
     )
     expect(confirmation.getByText('0,00 RUB')).toBeTruthy()
     expect(confirmation.getAllByText('Уточняется')).toHaveLength(3)
-    expect(confirmation.getByText('new')).toBeTruthy()
+    expect(confirmation.getByText('Новая')).toBeTruthy()
   },
 )
 it.each([

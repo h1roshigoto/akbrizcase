@@ -1,87 +1,86 @@
 {% extends "sqladmin/layout.html" %}
 {% from "orders/_money.html" import money %}
 {% block content %}
-<p><a href="/admin/orders">Back to orders</a></p>
-<h2>Order {{ order.number }}</h2>
-<p>Original request data and snapshots are immutable. Amounts are preliminary, not an offer or invoice.</p>
-<section aria-labelledby="current-order"><h3 id="current-order">Current order</h3>
+<p><a href="/admin/orders">Назад к списку заявок</a></p>
+<h2>Заявка №{{ order.number }}</h2>
+<p>Исходные данные обращения и снимки позиций каталога неизменяемы. Указанные суммы предварительные и не являются офертой или счётом.</p>
+<section aria-labelledby="current-order"><h3 id="current-order">Текущая карточка заявки</h3>
 <dl>
-  <dt>Kind / source</dt><dd>{{ order.kind }} / {{ order.source }}</dd>
-  <dt>Created (UTC)</dt><dd>{{ order.created_at.isoformat() }}</dd>
-  <dt>Current status / version</dt><dd>{{ order.status }} / {{ order.version }}</dd>
-  <dt>Last updated (UTC)</dt><dd>{{ order.updated_at.isoformat() }}</dd>
-  <dt>Closed (UTC)</dt><dd>{{ order.closed_at.isoformat() if order.closed_at else '—' }}</dd>
+  <dt>Тип / источник</dt><dd>{{ order.kind|ru_order_kind }} / {{ order.source|ru_order_source }}</dd>
+  <dt>Создана (МСК)</dt><dd>{{ order.created_at|msk_dt }}</dd>
+  <dt>Текущий статус / версия</dt><dd>{{ order.status|ru_order_status }} / {{ order.version }}</dd>
+  <dt>Обновлена (МСК)</dt><dd>{{ order.updated_at|msk_dt }}</dd>
+  <dt>Закрыта (МСК)</dt><dd>{{ order.closed_at|msk_dt }}</dd>
 </dl></section>
-<section aria-labelledby="status-action"><h3 id="status-action">Change processing status</h3>
-<p>Closed means processing of the request is complete; it does not confirm payment, shipment or performance of work.</p>
+<section aria-labelledby="status-action"><h3 id="status-action">Изменение статуса обработки</h3>
+<p>Статус «Закрыта» означает завершение обработки обращения и не подтверждает оплату, отгрузку или выполнение работ.</p>
 {% if next_statuses %}
 <form action="/admin/orders/{{ order.id }}/status" method="post">
   <input type="hidden" name="csrf_token" value="{{ staff_csrf(request) }}">
   <input type="hidden" name="expected_version" value="{{ order.version }}">
-  <label for="next-status">Next status</label>
-  <select id="next-status" name="status">{% for status in next_statuses %}<option value="{{ status }}">{{ status }}</option>{% endfor %}</select>
-  <label for="status-reason">Reason (required for closed or cancelled, up to 2000 characters)</label>
+  <label for="next-status">Следующий статус</label>
+  <select id="next-status" name="status">{% for status in next_statuses %}<option value="{{ status }}">{{ status|ru_order_status }}</option>{% endfor %}</select>
+  <label for="status-reason">Причина (обязательна при закрытии или отмене, до 2000 символов)</label>
   <textarea id="status-reason" name="reason" maxlength="2000"></textarea>
-  <p>Use only the information needed to explain processing. Do not copy contact details or secrets.</p>
-  <button type="submit" class="btn btn-primary">Change status</button>
+  <p>Указывайте только сведения, необходимые для пояснения обработки. Не копируйте контактные данные или секреты.</p>
+  <button type="submit" class="btn btn-primary">Изменить статус</button>
 </form>
-{% else %}<p>This is a terminal status. No further transitions are allowed.</p>{% endif %}
+{% else %}<p>Это конечный статус. Дальнейшие переходы запрещены.</p>{% endif %}
 </section>
-<section aria-labelledby="customer"><h3 id="customer">Customer</h3>
-{% if order.pii_erased_at %}<p>Personal data erased. Deleted values are unavailable.</p>{% endif %}
+<section aria-labelledby="customer"><h3 id="customer">Данные клиента</h3>
+{% if order.pii_erased_at %}<p>Персональные данные обезличены. Удалённые значения недоступны.</p>{% endif %}
 <dl>
-  {% for label, value in [('Contact', order.contact_name), ('Email', order.email), ('Phone', order.phone), ('Organization', order.organization_name), ('City', order.city)] %}
+  {% for label, value in [('Контактное лицо', order.contact_name), ('Email', order.email), ('Телефон', order.phone), ('Организация', order.organization_name), ('Город', order.city)] %}
   <dt>{{ label }}</dt><dd>{{ value if value is not none else '—' }}</dd>
   {% endfor %}
-  <dt>Comment / confirmed support description</dt>
+  <dt>Комментарий / описание обращения</dt>
   <dd style="white-space: pre-wrap; overflow-wrap: anywhere">{{ order.comment if order.comment is not none else '—' }}</dd>
 </dl></section>
-<section aria-labelledby="snapshots"><h3 id="snapshots">Original item snapshots</h3>
+<section aria-labelledby="snapshots"><h3 id="snapshots">Снимки позиций на момент заявки</h3>
 <div class="table-responsive"><table class="table table-striped">
-  <caption>Confirmed items at creation time</caption>
-  <thead><tr>{% for label in ['SKU', 'Name', 'Kind', 'Quantity', 'Unit', 'Price mode', 'Unit price', 'Catalog revision', 'Tax note', 'Shipping required'] %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+  <caption>Зафиксированные позиции при оформлении заявки</caption>
+  <thead><tr>{% for label in ['Артикул (SKU)', 'Наименование', 'Тип', 'Количество', 'Ед. изм.', 'Режим цены', 'Цена за ед.', 'Ревизия каталога', 'Налоговая оговорка', 'Доставка'] %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
   <tbody>{% for item in order.items %}<tr>
-    <td>{{ item.sku_snapshot }}</td><td>{{ item.name_snapshot }}</td><td>{{ item.kind_snapshot }}</td>
-    <td>{{ item.qty }}</td><td>{{ item.unit_snapshot }}</td><td>{{ item.price_mode_snapshot }}</td>
+    <td>{{ item.sku_snapshot }}</td><td>{{ item.name_snapshot }}</td><td>{{ item.kind_snapshot|ru_catalog_kind }}</td>
+    <td>{{ item.qty }}</td><td>{{ item.unit_snapshot }}</td><td>{{ item.price_mode_snapshot|ru_price_mode }}</td>
     <td>{{ money(item.unit_price_snapshot, item.currency_snapshot) }}</td>
     <td>{{ item.catalog_revision_snapshot }}</td><td>{{ item.tax_note_snapshot }}</td>
-    <td>{{ 'Yes' if item.requires_shipping_snapshot else 'No' }}</td>
-  </tr>{% else %}<tr><td colspan="10">No items.</td></tr>{% endfor %}</tbody>
+    <td>{{ item.requires_shipping_snapshot|ru_bool }}</td>
+  </tr>{% else %}<tr><td colspan="10">Позиции отсутствуют.</td></tr>{% endfor %}</tbody>
 </table></div></section>
-<section aria-labelledby="financials"><h3 id="financials">Original financial aggregates</h3>
+<section aria-labelledby="financials"><h3 id="financials">Исходные финансовые показатели</h3>
 <dl>
-  <dt>Known subtotal (may be partial)</dt><dd>{{ money(order.known_subtotal, order.currency) }}</dd>
-  <dt>Items total</dt><dd>{% if order.kind == 'support' %}Not applicable{% else %}{{ money(order.items_total, order.currency) }}{% endif %}</dd>
-  <dt>Delivery status</dt><dd>{{ order.delivery_status }}</dd>
-  <dt>Delivery cost</dt><dd>{{ money(order.delivery_cost, order.currency) }}</dd>
-  <dt>Total amount</dt><dd>{% if order.kind == 'support' %}Not applicable{% else %}{{ money(order.total_amount, order.currency) }}{% endif %}</dd>
+  <dt>Известная сумма (может быть неполной)</dt><dd>{{ money(order.known_subtotal, order.currency) }}</dd>
+  <dt>Сумма позиций</dt><dd>{% if order.kind == 'support' %}Не применимо{% else %}{{ money(order.items_total, order.currency) }}{% endif %}</dd>
+  <dt>Статус доставки</dt><dd>{{ order.delivery_status|ru_delivery_status }}</dd>
+  <dt>Стоимость доставки</dt><dd>{{ money(order.delivery_cost, order.currency) }}</dd>
+  <dt>Итоговая сумма</dt><dd>{% if order.kind == 'support' %}Не применимо{% else %}{{ money(order.total_amount, order.currency) }}{% endif %}</dd>
 </dl></section>
-<section aria-labelledby="consent"><h3 id="consent">Consent evidence</h3>
+<section aria-labelledby="consent"><h3 id="consent">Подтверждение согласия на обработку ПДн</h3>
 <dl>
-  <dt>Associated consent</dt><dd>{{ order.consent.id }}</dd>
-  <dt>Text version</dt><dd>{{ order.consent.text_version }}</dd>
-  <dt>Granted (UTC)</dt><dd>{{ order.consent.granted_at.isoformat() }}</dd>
-  <dt>Channel</dt><dd>{{ order.consent.channel }}</dd>
-  <dt>Purpose</dt><dd>{{ order.consent.purpose }}</dd>
-  <dt>Text checksum</dt><dd>{{ order.consent.checksum }}</dd>
-  <dt>Revoked (UTC)</dt><dd>{{ order.consent.revoked_at.isoformat() if order.consent.revoked_at else '—' }}</dd>
+  <dt>ID согласия</dt><dd>{{ order.consent.id }}</dd>
+  <dt>Версия текста</dt><dd>{{ order.consent.text_version }}</dd>
+  <dt>Предоставлено (МСК)</dt><dd>{{ order.consent.granted_at|msk_dt }}</dd>
+  <dt>Канал</dt><dd>{{ order.consent.channel|ru_channel }}</dd>
+  <dt>Цель обработки</dt><dd>{{ order.consent.purpose }}</dd>
+  <dt>Контрольная сумма текста</dt><dd>{{ order.consent.checksum }}</dd>
+  <dt>Отозвано (МСК)</dt><dd>{{ order.consent.revoked_at|msk_dt }}</dd>
 </dl></section>
-<section aria-labelledby="history"><h3 id="history">Status history</h3>
-<table class="table"><caption>Persisted transitions, oldest first</caption>
-  <thead><tr><th scope="col">At (UTC)</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Actor</th><th scope="col">Reason</th></tr></thead>
+<section aria-labelledby="history"><h3 id="history">История статусов (журнал изменений)</h3>
+<table class="table"><caption>Зафиксированные переходы от самых ранних к новым</caption>
+  <thead><tr><th scope="col">Время (МСК)</th><th scope="col">Из статуса</th><th scope="col">В статус</th><th scope="col">Инициатор</th><th scope="col">Причина</th></tr></thead>
   <tbody>{% for entry in order.history %}<tr>
-    <td>{{ entry.at.isoformat() }}</td><td>{{ entry.from_status or '—' }}</td><td>{{ entry.to_status }}</td>
-    <td>{{ entry.changed_by if entry.changed_by else 'System' }}</td><td style="white-space: pre-wrap; overflow-wrap: anywhere">{{ entry.reason if entry.reason is not none else '—' }}</td>
-  </tr>{% else %}<tr><td colspan="5">No history.</td></tr>{% endfor %}</tbody>
+    <td>{{ entry.at|msk_dt }}</td><td>{{ entry.from_status|ru_order_status if entry.from_status else '—' }}</td><td>{{ entry.to_status|ru_order_status }}</td>
+    <td>{{ entry.changed_by if entry.changed_by else 'Система' }}</td><td style="white-space: pre-wrap; overflow-wrap: anywhere">{{ entry.reason if entry.reason is not none else '—' }}</td>
+  </tr>{% else %}<tr><td colspan="5">Записи в истории отсутствуют.</td></tr>{% endfor %}</tbody>
 </table></section>
-<section aria-labelledby="notification"><h3 id="notification">Notification</h3>
-<p>{{ order.notification_status if order.notification_status else 'No retained notification record' }}</p>
-<p>{{ {'pending': 'Ожидает отправки', 'sending': 'Worker обрабатывает', 'sent': 'SMTP подтвердил приём', 'failed': 'Автоматические попытки закончились'}.get(order.notification_status, 'Запись отсутствует') }}</p>
+<section aria-labelledby="notification"><h3 id="notification">Email-уведомление</h3>
+<p>Состояние отправки: <strong>{{ {'pending': 'Ожидает отправки', 'sending': 'Обрабатывается', 'sent': 'Отправлено (SMTP подтвердил приём)', 'failed': 'Ошибка доставки (автоматические попытки исчерпаны)'}.get(order.notification_status, 'Запись об уведомлении отсутствует') }}</strong></p>
 {% if order.notification_status == 'failed' %}
 <form action="/admin/orders/{{ order.id }}/retry-notification" method="post">
   <input type="hidden" name="csrf_token" value="{{ staff_csrf(request) }}">
   <button type="submit" class="btn btn-primary">Повторить уведомление</button>
 </form>
 {% endif %}
-<p>Order viewing is independent of email delivery.</p></section>
+<p>Просмотр и обработка заявки не зависят от доставки электронного письма.</p></section>
 {% endblock %}

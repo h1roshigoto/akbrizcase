@@ -179,8 +179,8 @@ def _sanitize_answer_text(text: str) -> str:
 
 def _recent_history(
     session: Session, session_id: UUID, knowledge: KnowledgeReadService
-) -> list[ConversationTurn]:
-    """Load up to 3 verified text pairs (6 turns), excluding revoked/retired sources."""
+) -> tuple[list[ConversationTurn], list[UUID]]:
+    """Load up to 3 verified text pairs and their still-valid section_ids."""
     rows = list(
         session.scalars(
             select(ChatMessage)
@@ -189,7 +189,7 @@ def _recent_history(
             .limit(8)
         )
     )
-    turns: list[ConversationTurn] = []
+    pairs: list[tuple[ConversationTurn, ConversationTurn, list[UUID]]] = []
     for msg in reversed(rows):
         inp = msg.input if isinstance(msg.input, dict) else None
         resp = msg.response if isinstance(msg.response, dict) else None
@@ -231,9 +231,22 @@ def _recent_history(
                     knowledge.get_grounded_excerpt(sid)
             except SourceNotFound:
                 continue
-        turns.append(ConversationTurn(role="user", text=user_val.strip()[:800]))
-        turns.append(ConversationTurn(role="assistant", text=reply_text.strip()[:800]))
-    return turns[-6:]
+        pairs.append(
+            (
+                ConversationTurn(role="user", text=user_val.strip()[:800]),
+                ConversationTurn(role="assistant", text=reply_text.strip()[:800]),
+                cited_ids,
+            )
+        )
+    kept = pairs[-3:]
+    turns: list[ConversationTurn] = []
+    for user_turn, assistant_turn, _ in kept:
+        turns.append(user_turn)
+        turns.append(assistant_turn)
+    history_section_ids = list(
+        dict.fromkeys(sid for _, _, sids in reversed(kept) for sid in sids)
+    )
+    return turns, history_section_ids
 
 
 @dataclass(frozen=True)
@@ -291,6 +304,7 @@ def prepare_grounded_context(
         return None
     knowledge = KnowledgeReadService(session, PUBLIC_VIEWER)
     catalog = CatalogService(CatalogRepository(session))
+    history, history_section_ids = _recent_history(session, row.id, knowledge)
     tokens = _query_tokens(question)
 
     matched_ids: list[UUID] = [
@@ -302,6 +316,9 @@ def prepare_grounded_context(
         for hit in knowledge.search(KnowledgeQuery(q=or_query, limit=5)).items:
             if hit.source.section_id not in matched_ids:
                 matched_ids.append(hit.source.section_id)
+    for sid in history_section_ids:
+        if sid not in matched_ids:
+            matched_ids.append(sid)
 
     fragments: list[GroundedFragment] = []
     seen_sids: set[UUID] = set()
@@ -352,8 +369,6 @@ def prepare_grounded_context(
 
     if not fragments and not cat_items:
         return None
-
-    history = _recent_history(session, row.id, knowledge)
 
     return PreparedGroundedContext(
         mode=cast(ChatMode, row.mode),
@@ -431,9 +446,7 @@ def materialize_grounded_reply(
             )
             meta = GroundedMeta(
                 model=candidate.model,
-                content_digest=grounded_digest(
-                    candidate.mode, reply.text, [], []
-                ),
+                content_digest=grounded_digest(candidate.mode, reply.text, [], []),
             )
             return RouterResult(state, reply, "llm_handoff"), meta
         return router._handoff(state, "llm_handoff"), None

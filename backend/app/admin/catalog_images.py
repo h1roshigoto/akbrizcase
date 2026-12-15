@@ -23,7 +23,7 @@ from app.schemas.common import parse_uuid
 
 
 class CatalogImagesView(StaffBaseView):
-    name = "Catalog image"
+    name = "Изображение позиции"
 
     def is_visible(self, request: Request) -> bool:
         return False

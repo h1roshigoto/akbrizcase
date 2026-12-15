@@ -47,7 +47,7 @@ def read_statistics(session: Session, period: StatsPeriod) -> AdminStats:
 
 
 class StatsView(StaffBaseView):
-    name = "Statistics"
+    name = "Статистика"
     required_role = "manager"
 
     @expose("/stats", methods=["GET"], identity="stats")
