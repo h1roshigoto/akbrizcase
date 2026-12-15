@@ -113,6 +113,21 @@ def test_parse_grounded_output_positive_and_negative() -> None:
     parsed_wrapped = parse_grounded_output(wrapped)
     assert parsed_wrapped.answer == "Строка 1\nСтрока 2"
 
+    glitch_double_quote = (
+        '{"answer":"Привет!",""cited_section_ids":[],'
+        '"cited_item_ids":[],"needs_handoff":false}'
+    )
+    assert parse_grounded_output(glitch_double_quote).answer == "Привет!"
+
+    glitch_outside_nl = (
+        '{"answer":"Шаг 1.",\\n"cited_section_ids":["'
+        + str(sec_id)
+        + '"],\\n"cited_item_ids":[],\\n"needs_handoff":false\\n}'
+    )
+    parsed_nl = parse_grounded_output(glitch_outside_nl)
+    assert parsed_nl.answer == "Шаг 1."
+    assert parsed_nl.cited_section_ids == [sec_id]
+
     for bad in (
         "",
         "not json",

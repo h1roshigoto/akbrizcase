@@ -1,6 +1,7 @@
 """Strict DTOs, closed error codes, and JSON output parsing for GigaChat LLM."""
 
 import json
+import re
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -130,6 +131,20 @@ def _strip_json_fence(raw_text: str) -> str:
     return text
 
 
+_DOUBLE_KEY_QUOTE_RE = re.compile(
+    r'""(answer|cited_section_ids|cited_item_ids|needs_handoff)"'
+)
+_OUTSIDE_LITERAL_NL_KEY_RE = re.compile(r'([,{])\s*(?:\\n)+\s*"')
+_OUTSIDE_LITERAL_NL_END_RE = re.compile(r'(?:\\n)+\s*}')
+
+
+def _repair_json_glitches(text: str) -> str:
+    """Fix minor syntax glitches outside string values (never invents fields)."""
+    fixed = _DOUBLE_KEY_QUOTE_RE.sub(r'"\1"', text)
+    fixed = _OUTSIDE_LITERAL_NL_KEY_RE.sub(r'\1 "', fixed)
+    return _OUTSIDE_LITERAL_NL_END_RE.sub("}", fixed)
+
+
 def parse_grounded_output(raw_text: str) -> GroundedAnswer:
     """Parse strict structured JSON from model content without leaking content."""
     if (
@@ -144,7 +159,10 @@ def parse_grounded_output(raw_text: str) -> GroundedAnswer:
     try:
         # Allow literal line breaks inside LLM-emitted JSON strings while keeping
         # strict DTO validation, UUID bounds, and extra='forbid' invariants.
-        payload = json.loads(cleaned, strict=False)
+        try:
+            payload = json.loads(cleaned, strict=False)
+        except ValueError:
+            payload = json.loads(_repair_json_glitches(cleaned), strict=False)
         return GroundedAnswer.model_validate(payload)
     except (ValueError, ValidationError):
         raise LLMError("LLM_MALFORMED_OUTPUT") from None
