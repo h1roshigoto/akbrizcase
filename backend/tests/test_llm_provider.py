@@ -256,6 +256,13 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
         ]
         assert sent_messages[1]["content"] == "Привет!"
         assert sent_messages[2]["content"] == "Здравствуйте!"
+        user_payload = json.loads(sent_messages[3]["content"])
+        assert list(user_payload.keys()) == [
+            "fragments",
+            "catalog_items",
+            "question",
+        ]
+        assert user_payload["question"] == "Сколько стоит датчик?"
         assert state["oauth_calls"] == 1
         assert state["auth_headers"] == ["Basic secret-basic-key"]
         assert state["rquids"][0]

@@ -10,7 +10,12 @@ from fastapi import Request
 
 from app.core.db import Database
 from app.modules.chat.diagnosis import HANDOFF_TEXT, DiagnosisState
-from app.modules.chat.grounded_chat import PreparedGroundedContext, run_grounded_llm
+from app.modules.chat.grounded_chat import (
+    PreparedGroundedContext,
+    _query_tokens,
+    _sanitize_answer_text,
+    run_grounded_llm,
+)
 from app.modules.chat.message_state import (
     GroundedMeta,
     ResponseEnvelope,
@@ -280,3 +285,58 @@ def test_projector_preserves_grounded_handoff_and_blocks_sources_on_handoff() ->
     rejected = projector.project(poisoned_handoff)
     assert rejected.resolution == "handoff"
     assert rejected.text == HANDOFF_TEXT
+
+
+def test_sanitize_answer_text_and_query_tokens() -> None:
+    uid1 = "dc36596b-1b4c-43e1-99c3-290897742600"
+    uid2 = "4688e4c5-1f94-408e-9625-e77d1bddae8d"
+    raw = (
+        f"1. Кабель D-SUB ({uid1} — 13000.00 RUB).\n"
+        f"2. Выезд специалиста 7000.00 RUB ({uid2}).\n"
+        f"3. Плата [{uid1}]"
+    )
+    cleaned = _sanitize_answer_text(raw)
+    assert cleaned == (
+        "1. Кабель D-SUB (13000.00 RUB).\n"
+        "2. Выезд специалиста 7000.00 RUB.\n"
+        "3. Плата"
+    )
+    assert uid1 not in cleaned and uid2 not in cleaned
+
+    sec_id = uuid4()
+    ctx = PreparedGroundedContext(
+        mode="knowledge",
+        question="Какие запчасти есть?",
+        fragments=[GroundedFragment(section_id=sec_id, title="Doc", text="Текст")],
+        items=[],
+        allowed_section_ids=frozenset({sec_id}),
+        allowed_item_ids=frozenset(),
+    )
+    cand = run_grounded_llm(
+        _fake_client(
+            GroundedAnswer(
+                answer=f"Подойдёт плата ({sec_id}).",
+                cited_section_ids=[sec_id],
+                cited_item_ids=[],
+                needs_handoff=False,
+            )
+        ),
+        ctx,
+    )
+    assert cand is not None
+    assert cand.answer == "Подойдёт плата."
+    assert run_grounded_llm(
+        _fake_client(
+            GroundedAnswer(
+                answer=str(sec_id),
+                cited_section_ids=[sec_id],
+                cited_item_ids=[],
+                needs_handoff=False,
+            )
+        ),
+        ctx,
+    ) is None
+
+    tokens = _query_tokens("не работают лампочки на мтдка01")
+    assert "мтд-ка-01" in tokens
+    assert "индикатор" in tokens

@@ -65,6 +65,17 @@ class PreparedGroundedContext:
     history: list[ConversationTurn] = field(default_factory=list)
 
 
+_UUID_HEX = (
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+    r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+_UUID_BRACKETED_RE = re.compile(rf"\s*[\(\[]\s*{_UUID_HEX}\s*[\)\]]")
+_UUID_OPENING_RE = re.compile(rf"([\(\[])\s*{_UUID_HEX}\s*(?:[-—:,]\s*)?")
+_UUID_BARE_RE = re.compile(rf"(?:\s*[-—:,])?\s*\b{_UUID_HEX}\b")
+_EMPTY_PARENS_RE = re.compile(r"\(\s*\)|\[\s*\]")
+_MULTISPACE_RE = re.compile(r"[ \t]{2,}")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.,!?;:])")
+
 _TOKEN_RE = re.compile(r"[а-яёa-z0-9-]{3,}")
 _STOPWORDS = frozenset(
     {
@@ -100,6 +111,8 @@ _STOPWORDS = frozenset(
         "есть",
         "бывает",
         "делать",
+        "делаешь",
+        "дела",
         "наш",
         "наша",
         "наши",
@@ -111,20 +124,56 @@ _STOPWORDS = frozenset(
         "подробнее",
         "расскажи",
         "расскажите",
+        "спасибо",
+        "понятно",
     }
 )
 
 
 def _query_tokens(question: str) -> list[str]:
-    raw = list(dict.fromkeys(_TOKEN_RE.findall(question.lower())))
+    lowered = question.lower()
+    expanded: list[str] = []
+    if re.search(r"мтд[\s-]?ка[\s-]?0?1\b", lowered):
+        expanded.append("мтд-ка-01")
+    if re.search(r"мтд[\s-]?ка[\s-]?18\b", lowered):
+        expanded.append("мтд-ка-18")
+
+    raw = list(dict.fromkeys(_TOKEN_RE.findall(lowered)))
     filtered = [tok for tok in raw if tok not in _STOPWORDS]
-    return filtered or raw
+    tokens = list(dict.fromkeys([*expanded, *(filtered or raw)]))
+
+    extra: list[str] = []
+    for tok in tokens:
+        if tok.startswith(("ламп", "огон", "светодиод", "мига", "горит")):
+            extra.append("индикатор")
+        if tok.startswith(("пищ", "звук", "сирен", "динамик")):
+            extra.extend(("динамик", "тревога"))
+        if tok.startswith(("включа", "выключа", "розет", "напряж", "питани")):
+            extra.append("питание")
+    return list(dict.fromkeys([*tokens, *extra]))
+
+
+def _sanitize_answer_text(text: str) -> str:
+    """Strip accidentally emitted UUIDs while preserving newlines and prices."""
+    cleaned_lines: list[str] = []
+    for raw_line in text.splitlines():
+        line = _UUID_BRACKETED_RE.sub("", raw_line)
+        line = _UUID_OPENING_RE.sub(r"\1", line)
+        line = _UUID_BARE_RE.sub("", line)
+        line = _EMPTY_PARENS_RE.sub("", line)
+        line = re.sub(r"\(\s+", "(", line)
+        line = re.sub(r"\s+\)", ")", line)
+        line = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", line)
+        line = _MULTISPACE_RE.sub(" ", line).strip()
+        if line or (cleaned_lines and cleaned_lines[-1] != ""):
+            cleaned_lines.append(line)
+    return "\n".join(cleaned_lines).strip()
 
 
 def _recent_history(
     session: Session, session_id: UUID, knowledge: KnowledgeReadService
 ) -> list[ConversationTurn]:
-    """Load up to 4 verified text turns, excluding revoked/retired sources."""
+    """Load up to 3 verified text pairs (6 turns), excluding revoked/retired sources."""
     rows = list(
         session.scalars(
             select(ChatMessage)
@@ -175,9 +224,9 @@ def _recent_history(
                     knowledge.get_grounded_excerpt(sid)
             except SourceNotFound:
                 continue
-        turns.append(ConversationTurn(role="user", text=user_val.strip()[:1500]))
-        turns.append(ConversationTurn(role="assistant", text=reply_text.strip()[:1500]))
-    return turns[-8:]
+        turns.append(ConversationTurn(role="user", text=user_val.strip()[:800]))
+        turns.append(ConversationTurn(role="assistant", text=reply_text.strip()[:800]))
+    return turns[-6:]
 
 
 @dataclass(frozen=True)
@@ -241,7 +290,7 @@ def prepare_grounded_context(
         hit.source.section_id
         for hit in knowledge.search(KnowledgeQuery(q=question, limit=5)).items
     ]
-    if len(matched_ids) < 5 and tokens:
+    if len(matched_ids) < 6 and tokens:
         or_query = " OR ".join(tokens[:10])
         for hit in knowledge.search(KnowledgeQuery(q=or_query, limit=5)).items:
             if hit.source.section_id not in matched_ids:
@@ -250,12 +299,12 @@ def prepare_grounded_context(
     fragments: list[GroundedFragment] = []
     seen_sids: set[UUID] = set()
     for sid, title, body_text in knowledge.assistant_sections(
-        section_ids=matched_ids[:12], limit=12
+        section_ids=matched_ids[:6], limit=6
     ):
         if sid not in seen_sids and title.strip() and body_text.strip():
             seen_sids.add(sid)
             fragments.append(
-                GroundedFragment(section_id=sid, title=title, text=body_text)
+                GroundedFragment(section_id=sid, title=title, text=body_text[:3500])
             )
 
     if len(fragments) < 12:
@@ -263,7 +312,7 @@ def prepare_grounded_context(
             if sid not in seen_sids and title.strip() and body_text.strip():
                 seen_sids.add(sid)
                 fragments.append(
-                    GroundedFragment(section_id=sid, title=title, text=body_text)
+                    GroundedFragment(section_id=sid, title=title, text=body_text[:800])
                 )
                 if len(fragments) >= 12:
                     break
@@ -326,7 +375,7 @@ def run_grounded_llm(
     except LLMError:
         return None
 
-    clean_answer = answer.answer.strip()
+    clean_answer = _sanitize_answer_text(answer.answer)
     if not clean_answer:
         return None
 
