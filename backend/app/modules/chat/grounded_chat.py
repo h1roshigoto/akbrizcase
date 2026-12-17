@@ -74,7 +74,11 @@ _UUID_OPENING_RE = re.compile(rf"([\(\[])\s*{_UUID_HEX}\s*(?:[-—:,]\s*)?")
 _UUID_BARE_RE = re.compile(rf"(?:\s*[-—:,])?\s*\b{_UUID_HEX}\b")
 _EMPTY_PARENS_RE = re.compile(r"\(\s*\)|\[\s*\]")
 _CITED_FRAGMENT_LINE_RE = re.compile(
-    r"^\s*Цитируем(?:ый|ые)\s+фрагмент(?:ы)?\s*:.*$",
+    r"^\s*(?:Цитируем(?:ый|ые)\s+фрагмент(?:ы)?"
+    r"|Использованн(?:ый|ые)\s+(?:фрагмент(?:ы)?|источник(?:и)?)"
+    r"(?:\s+документов)?"
+    r"|Источники(?:\s+документов)?)"
+    r"\s*:.*$",
     re.IGNORECASE,
 )
 _MULTISPACE_RE = re.compile(r"[ \t]{2,}")

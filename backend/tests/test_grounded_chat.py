@@ -294,7 +294,9 @@ def test_sanitize_answer_text_and_query_tokens() -> None:
         f"1. **Кабель D-SUB** ({uid1} — 13000.00 RUB).\n"
         f'Цитируемые фрагменты: ["{uid1}", "{uid2}"]\n'
         f"2. Выезд специалиста 7000.00 RUB ({uid2}).\n"
-        f"3. Плата [{uid1}]"
+        f"3. Плата [{uid1}]\n\n"
+        "Использованные фрагменты документов:\n"
+        "Источники документов: [1]"
     )
     cleaned = _sanitize_answer_text(raw)
     assert cleaned == (
