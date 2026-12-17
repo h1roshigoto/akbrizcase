@@ -290,3 +290,56 @@ class KnowledgeReadService:
         if row is None:
             raise SourceNotFound
         return row
+
+    def assistant_sections(
+        self,
+        *,
+        section_ids: list[UUID] | None = None,
+        limit: int = 12,
+    ) -> list[tuple[UUID, str, str]]:
+        """Read full published public section bodies for grounded LLM context."""
+        if section_ids is not None and not section_ids:
+            return []
+        stmt = (
+            select(
+                DocumentSection.id.label("section_id"),
+                Document.title.label("doc_title"),
+                DocumentSection.title.label("section_title"),
+                DocumentSection.text.label("text"),
+            )
+            .select_from(DocumentSection)
+            .join(
+                DocumentVersion,
+                DocumentVersion.id == DocumentSection.document_version_id,
+            )
+            .join(Document, Document.id == DocumentVersion.document_id)
+            .where(
+                accessible_version(PUBLIC_VIEWER),
+                DocumentSection.assistant_allowed.is_(True),
+            )
+        )
+        if section_ids is not None:
+            stmt = stmt.where(DocumentSection.id.in_(section_ids))
+            rows = {
+                row["section_id"]: row
+                for row in self.session.execute(stmt).mappings().all()
+            }
+            ordered = [rows[sid] for sid in section_ids if sid in rows][:limit]
+        else:
+            stmt = stmt.order_by(
+                Document.title,
+                DocumentSection.page_from.asc().nullslast(),
+                DocumentSection.section_key,
+                DocumentSection.id,
+            ).limit(limit)
+            ordered = list(self.session.execute(stmt).mappings().all())
+        return [
+            (
+                row["section_id"],
+                f"{row['doc_title']}: {row['section_title']}"[:300],
+                str(row["text"])[:8000],
+            )
+            for row in ordered
+            if str(row["text"]).strip()
+            and f"{row['doc_title']}: {row['section_title']}".strip()
+        ]

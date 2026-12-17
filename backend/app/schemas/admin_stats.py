@@ -6,6 +6,7 @@ from typing import Annotated, Self
 
 from pydantic import Field, model_validator
 
+from app.admin.formatting import MSK
 from app.schemas.common import DTO
 
 Count = Annotated[int, Field(ge=0)]
@@ -23,17 +24,19 @@ class StatsPeriod(DTO):
 
     @property
     def start_utc(self) -> datetime:
-        return datetime.combine(self.start, time.min, UTC)
+        return datetime.combine(self.start, time.min, MSK).astimezone(UTC)
 
     @property
     def stop_utc(self) -> datetime:
-        return datetime.combine(self.end + timedelta(days=1), time.min, UTC)
+        return datetime.combine(self.end + timedelta(days=1), time.min, MSK).astimezone(
+            UTC
+        )
 
     @classmethod
     def from_query(cls, pairs: list[tuple[str, str]]) -> Self:
         # Preserve multiplicity until validation; dict() alone loses duplicates.
         if not pairs:
-            today = datetime.now(UTC).date()
+            today = datetime.now(MSK).date()
             return cls(start=today - timedelta(days=29), end=today)
         if len(pairs) != 2 or {key for key, _ in pairs} != {"from", "to"}:
             raise ValueError("Invalid statistics parameters")

@@ -25,7 +25,7 @@ from app.schemas.common import parse_uuid
 
 
 class CatalogApplicabilityView(StaffBaseView):
-    name = "Applicability"
+    name = "Применимость"
 
     def is_visible(self, request: Request) -> bool:
         return False

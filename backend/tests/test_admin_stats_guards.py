@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.admin.formatting import MSK
 from app.admin.stats import StatsView
 from app.schemas.admin_stats import OrderStats, StatsPeriod
 
@@ -44,15 +45,15 @@ def test_rejects_ambiguous_unbounded_and_noncanonical_dates(
         StatsPeriod.from_query(pairs)
 
 
-def test_default_utc_window_and_inclusive_90_day_leap_boundary() -> None:
-    before = datetime.now(UTC).date()
+def test_default_msk_window_and_inclusive_90_day_leap_boundary() -> None:
+    before = datetime.now(MSK).date()
     default = StatsPeriod.from_query([])
-    assert before <= default.end <= datetime.now(UTC).date()
+    assert before <= default.end <= datetime.now(MSK).date()
     assert (default.end - default.start).days == 29
     period = StatsPeriod.from_query([("to", "2024-03-30"), ("from", "2024-01-01")])
     assert (period.stop_utc - period.start_utc) == timedelta(days=90)
-    assert period.start_utc == datetime(2024, 1, 1, tzinfo=UTC)
-    assert period.stop_utc == datetime(2024, 3, 31, tzinfo=UTC)
+    assert period.start_utc == datetime(2023, 12, 31, 21, 0, tzinfo=UTC)
+    assert period.stop_utc == datetime(2024, 3, 30, 21, 0, tzinfo=UTC)
     assert StatsPeriod.from_query(
         [("from", "2024-02-29"), ("to", "2024-02-29")]
     ).start == date(2024, 2, 29)

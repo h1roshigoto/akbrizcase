@@ -1,18 +1,18 @@
 {% extends "sqladmin/layout.html" %}
 {% block content %}
-<a href="/admin/staff">Staff list</a>
-<h2>Staff account</h2>
-<dl><dt>ID</dt><dd>{{ row.id }}</dd><dt>Login</dt><dd>{{ row.login }}</dd><dt>Role</dt><dd>{{ row.role }}</dd><dt>Active</dt><dd>{{ row.is_active }}</dd></dl>
+<a href="/admin/staff">К списку сотрудников</a>
+<h2>Учётная запись сотрудника</h2>
+<dl><dt>ID</dt><dd>{{ row.id }}</dd><dt>Логин</dt><dd>{{ row.login }}</dd><dt>Роль</dt><dd>{{ row.role|ru_staff_role }}</dd><dt>Активна</dt><dd>{{ row.is_active|ru_bool }}</dd></dl>
 {% if row.is_active %}
-<h3>Disable account</h3>
-<p>Disabling ends every existing session immediately and prevents future sign-in. This UI cannot reactivate accounts.</p>
-<p>Before disabling yourself or the last active administrator, create and verify another administrator. Losing all administrators does not reopen bootstrap.</p>
-{% if is_self %}<p role="alert">This is your account. Disabling it ends your access.</p>{% endif %}
-{% if row.role == 'admin' and active_admins == 1 %}<p role="alert">This is the last active administrator. Disabling it removes all administrative access.</p>{% endif %}
+<h3>Отключение учётной записи</h3>
+<p>Отключение немедленно завершает все активные сессии и запрещает дальнейший вход. Через этот интерфейс повторно активировать учётную запись нельзя.</p>
+<p>Перед отключением собственной учётной записи или последнего активного администратора создайте и проверьте другого администратора. Потеря всех администраторов не открывает первичную инициализацию повторно.</p>
+{% if is_self %}<p role="alert">Это ваша учётная запись. Её отключение прекратит ваш доступ.</p>{% endif %}
+{% if row.role == 'admin' and active_admins == 1 %}<p role="alert">Это последний активный администратор. Его отключение закроет весь административный доступ.</p>{% endif %}
 <form action="/admin/staff/{{ row.id }}/disable" method="post">
   <input type="hidden" name="csrf_token" value="{{ staff_csrf(request) }}">
-  <label><input type="checkbox" name="confirm" value="disable" required> I confirm disabling this account and ending all its sessions.</label>
-  <button type="submit" class="btn btn-danger">Disable account</button>
+  <label><input type="checkbox" name="confirm" value="disable" required> Я подтверждаю отключение этой учётной записи и завершение всех её сессий.</label>
+  <button type="submit" class="btn btn-danger">Отключить учётную запись</button>
 </form>
-{% else %}<p>This account is disabled and cannot sign in.</p>{% endif %}
+{% else %}<p>Эта учётная запись отключена и не может использоваться для входа.</p>{% endif %}
 {% endblock %}

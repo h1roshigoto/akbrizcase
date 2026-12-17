@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 DEFAULT_OAUTH_URL = "https://ngw.devices.sberbank.ru:9443/api/v2/oauth"
 DEFAULT_API_BASE_URL = "https://gigachat.devices.sberbank.ru/api/v1"
 DEFAULT_SCOPE = "GIGACHAT_API_PERS"
-DEFAULT_MODEL = "GigaChat-2"
+DEFAULT_MODEL = "GigaChat-2-Max"
 
 
 class LLMConfigurationError(ValueError):

@@ -1330,7 +1330,7 @@ def test_sqladmin_review_disclosure_and_internal_privacy(
         preview = post("preview")
         assert (
             preview.status_code == 200
-            and "Technical applicability preview" in preview.text
+            and "Предпросмотр технической применимости" in preview.text
         )
         with database.unit_of_work() as session:
             event_id = session.scalar(

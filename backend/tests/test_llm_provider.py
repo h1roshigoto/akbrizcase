@@ -17,6 +17,7 @@ from uuid import uuid4
 import pytest
 
 from app.modules.llm import (
+    ConversationTurn,
     GigaChatClient,
     GroundedCatalogItem,
     GroundedFragment,
@@ -103,11 +104,36 @@ def test_parse_grounded_output_positive_and_negative() -> None:
     assert parsed.cited_section_ids == [sec_id]
     assert parsed.cited_item_ids == [item_id]
 
+    wrapped = (
+        "Вот ответ:\n"
+        '{"answer":"Строка 1\nСтрока 2","cited_section_ids":[],'
+        '"cited_item_ids":[],"needs_handoff":false}\n'
+        "Спасибо!"
+    )
+    parsed_wrapped = parse_grounded_output(wrapped)
+    assert parsed_wrapped.answer == "Строка 1\nСтрока 2"
+
+    glitch_double_quote = (
+        '{"answer":"Привет!",""cited_section_ids":[],'
+        '"cited_item_ids":[],"needs_handoff":false}'
+    )
+    assert parse_grounded_output(glitch_double_quote).answer == "Привет!"
+
+    glitch_outside_nl = (
+        '{"answer":"Шаг 1.",\\n"cited_section_ids":["'
+        + str(sec_id)
+        + '"],\\n"cited_item_ids":[],\\n"needs_handoff":false\\n}'
+    )
+    parsed_nl = parse_grounded_output(glitch_outside_nl)
+    assert parsed_nl.answer == "Шаг 1."
+    assert parsed_nl.cited_section_ids == [sec_id]
+
     for bad in (
         "",
         "not json",
         json.dumps({"answer": "   "}),
         json.dumps({"answer": "ok", "extra": 1}),
+        '{"answer":"bad\x00nul"}',
         "x" * 40000,
     ):
         with pytest.raises(LLMError) as exc:
@@ -122,6 +148,7 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
         "oauth_calls": 0,
         "rquids": [],
         "auth_headers": [],
+        "chat_payloads": [],
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -130,7 +157,7 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
 
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length", "0"))
-            self.rfile.read(length)
+            raw_body = self.rfile.read(length)
             if self.path == "/oauth":
                 state["oauth_calls"] += 1
                 state["rquids"].append(self.headers.get("RqUID"))
@@ -142,6 +169,7 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
                     }
                 ).encode()
             elif self.path == "/v1/chat/completions":
+                state["chat_payloads"].append(json.loads(raw_body.decode("utf-8")))
                 body = json.dumps(
                     {
                         "choices": [
@@ -224,12 +252,37 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
                     price_label="4500.00 RUB",
                 )
             ],
+            history=[
+                ConversationTurn(role="user", text="Привет!"),
+                ConversationTurn(role="assistant", text="Здравствуйте!"),
+            ],
         )
         answer, usage = client.generate_grounded(req)
         assert answer.answer == "Датчик стоит 4500 ₽."
         assert answer.cited_section_ids == [sec_id]
         assert answer.cited_item_ids == [item_id]
         assert usage.total_tokens == 75
+        sent_messages = state["chat_payloads"][0]["messages"]
+        assert [m["role"] for m in sent_messages] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert sent_messages[1]["content"] == "Привет!"
+        assert json.loads(sent_messages[2]["content"]) == {
+            "answer": "Здравствуйте!",
+            "cited_section_ids": [],
+            "cited_item_ids": [],
+            "needs_handoff": False,
+        }
+        user_payload = json.loads(sent_messages[3]["content"])
+        assert list(user_payload.keys()) == [
+            "fragments",
+            "catalog_items",
+            "question",
+        ]
+        assert user_payload["question"] == "Сколько стоит датчик?"
         assert state["oauth_calls"] == 1
         assert state["auth_headers"] == ["Basic secret-basic-key"]
         assert state["rquids"][0]

@@ -164,7 +164,7 @@ def test_direct_urls_are_admin_only(
         response = browser.request(method, path, data=data, headers=headers(csrf))
         assert response.status_code == (403 if account else 401), response.text
     if account:
-        assert "Create staff account" not in browser.get("/admin/").text
+        assert "Создать учётную запись сотрудника" not in browser.get("/admin/").text
     with staff_database.unit_of_work() as session:
         assert session.scalar(select(func.count()).select_from(StaffUser)) == 2
         count = session.scalar(
@@ -395,16 +395,14 @@ def test_self_last_admin_disable_keeps_bootstrap_closed(
     cookie = browser.cookies[SESSION_COOKIE]
     uid = identifier(staff_database, "forms-admin")
     page = browser.get(f"/admin/staff/{uid}")
-    assert "This is your account" in page.text
-    assert "This is the last active administrator" in page.text
+    assert "Это ваша учётная запись" in page.text
+    assert "Это последний активный администратор" in page.text
     response = browser.post(
         f"/admin/staff/{uid}/disable",
         data={"confirm": "disable"},
         headers=headers(csrf),
     )
-    assert (
-        response.status_code == 200 and "All your sessions have ended" in response.text
-    )
+    assert response.status_code == 200 and "Все ваши сессии завершены" in response.text
     assert (
         "csrf_token" not in response.text
         and "Max-Age=0" in response.headers["set-cookie"]
@@ -436,7 +434,10 @@ def test_bounded_sorted_list_and_safe_context(
             ]
         )
     response = browser.get("/admin/staff")
-    assert response.status_code == 200 and "More accounts exist" in response.text
+    assert (
+        response.status_code == 200
+        and "Показаны не все учётные записи" in response.text
+    )
     assert response.text.count('<td><a href="/admin/staff/') == 100
     assert response.text.index("account-000") < response.text.index("account-099")
     assert "account-100" not in response.text

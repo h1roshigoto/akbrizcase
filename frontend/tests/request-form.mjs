@@ -229,9 +229,9 @@ try {
   const staff = await manager.newPage()
   await staffLogin(staff, config, 'manager')
   for (const cookie of await manager.cookies()) sensitive.push(cookie.value)
-  await staff.getByRole('link', { name: 'Orders', exact: true }).click()
+  await staff.getByRole('link', { name: 'Заявки', exact: true }).click()
   await staff
-    .getByRole('link', { name: String(receipt.number), exact: true })
+    .getByRole('link', { name: `№${receipt.number}`, exact: true })
     .click()
   const detail = await staff.locator('main').innerText()
   // textContent is independent of stylesheet timing and layout whitespace.
@@ -240,11 +240,11 @@ try {
     'DEMO-P-001',
     'DEMO-S-001',
     '246.90 RUB',
-    'Requires quotation',
-    'pending',
+    'Требуется расчёт',
+    'Ожидает отправки',
     'SYNTHETIC-DEMO-ONLY-v1',
-    'request_form',
-    'System',
+    'Форма заявки на сайте',
+    'Система',
   ])
     safe(detail.includes(text), `Manager verifies ${text}`)
   const detailResponse = await manager.request.get(
@@ -313,7 +313,7 @@ try {
   // A real SQLAdmin reload uses the persisted manager session over verified TLS.
   const reloadResponse = await staff.reload()
   safe(reloadResponse.status() === 200, 'SQLAdmin survives Compose stop/up')
-  await staff.getByRole('heading', { name: `Order ${receipt.number}`, exact: true }).waitFor()
+  await staff.getByRole('heading', { name: `Заявка №${receipt.number}`, exact: true }).waitFor()
   safe(
     JSON.stringify(await staff.locator('main section').allTextContents()) ===
       JSON.stringify(detailSections),
@@ -527,8 +527,8 @@ try {
     await stale.goto(`${config.origin}/admin/orders/${id}`)
     safe(await stale.locator('input[name="expected_version"]').inputValue() === '1', 'Stale form holds version 1')
     step = 'MVP-015 start processing'
-    await staff.getByLabel('Next status', { exact: true }).selectOption('in_progress')
-    await staff.getByRole('button', { name: 'Change status', exact: true }).click()
+    await staff.getByLabel('Следующий статус', { exact: true }).selectOption('in_progress')
+    await staff.getByRole('button', { name: 'Изменить статус', exact: true }).click()
     await staff.waitForURL(`${config.origin}/admin/orders/${id}`)
     await staff.locator('input[name="expected_version"][value="2"]').waitFor({ state: 'attached' })
     let current = await (await manager.request.get(`${config.origin}/api/v1/admin/orders/${id}`)).json()
@@ -536,25 +536,25 @@ try {
     safe(await rpc('status_progress'), 'PostgreSQL progress and actor audit')
     step = 'MVP-015 reject stale form'
     const conflict = stale.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/status'))
-    await stale.getByRole('button', { name: 'Change status', exact: true }).click()
+    await stale.getByRole('button', { name: 'Изменить статус', exact: true }).click()
     safe((await conflict).status() === 409, 'Old real browser form receives 409')
-    await stale.getByRole('link', { name: 'Reload current order', exact: true }).waitFor()
+    await stale.getByRole('link', { name: 'Обновить карточку заявки', exact: true }).waitFor()
     safe(await rpc('status_progress'), 'Conflict produces no history or successful audit')
     await stale.close()
     const reason = 'Synthetic closure "quoted" <script>window.statusInjected=true</script>\nProcessing complete'
     sensitive.push(reason)
     step = 'MVP-015 close processing'
-    await staff.getByLabel('Next status', { exact: true }).selectOption('closed')
-    await staff.getByLabel('Reason (required', { exact: false }).fill(reason)
+    await staff.getByLabel('Следующий статус', { exact: true }).selectOption('closed')
+    await staff.getByLabel('Причина (обязательна', { exact: false }).fill(reason)
     const closed = staff.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/status'))
-    await staff.getByRole('button', { name: 'Change status', exact: true }).click()
+    await staff.getByRole('button', { name: 'Изменить статус', exact: true }).click()
     const closedResponse = await closed
     safe(closedResponse.status() === 303, 'Status uses Post/Redirect/Get')
     // Native HTML form submission encodes textarea line endings as CRLF.
     const submittedReason = new URLSearchParams(closedResponse.request().postData()).get('reason')
     safe(submittedReason?.replace(/\r\n/g, '\n') === reason, 'Native form carries the entered multiline reason')
     sensitive.push(submittedReason)
-    await staff.getByText('This is a terminal status.', { exact: false }).waitFor()
+    await staff.getByText('Это конечный статус.', { exact: false }).waitFor()
     current = await (await manager.request.get(`${config.origin}/api/v1/admin/orders/${id}`)).json()
     safe(current.id === id && current.status === 'closed' && current.version === 3 && current.closed_at !== null && current.history.length === 3, 'Same order closed with version 3 and full history')
     safe(current.history[2].reason === submittedReason, 'Submitted reason persisted exactly')

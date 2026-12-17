@@ -139,12 +139,12 @@ class ChatReplyProjector:
         mode = envelope.state_after.mode
         with self.session.no_autoflush:
             try:
+                if envelope.llm_grounded is not None:
+                    return self._grounded(envelope, model_id)
                 if envelope.reply.resolution == "handoff":
                     return safe_reply(mode)
                 if mode == "diagnose" and envelope.state_after.tree_id is not None:
                     return self._diagnose(envelope)
-                if envelope.llm_grounded is not None:
-                    return self._grounded(envelope, model_id)
                 if envelope.reply.resolution == "no_match":
                     return self._no_match(mode)
                 if mode == "knowledge":
@@ -227,20 +227,31 @@ class ChatReplyProjector:
         assert envelope.llm_grounded is not None
         saved = envelope.reply
         mode = envelope.state_after.mode
-        if mode not in {"knowledge", "commerce"} or saved.resolution != "results":
+        if mode not in {"knowledge", "commerce"} or saved.resolution not in {
+            "results",
+            "handoff",
+        }:
+            return safe_reply(mode)
+        if not saved.text.strip():
             return safe_reply(mode)
         section_ids = [s.section_id for s in saved.sources]
         item_ids = [i.id for i in saved.items]
         expected_digest = grounded_digest(mode, saved.text, section_ids, item_ids)
         if envelope.llm_grounded.content_digest != expected_digest:
             return safe_reply(mode)
-        if mode == "knowledge" and (saved.items or not 1 <= len(saved.sources) <= 5):
-            return safe_reply(mode)
-        if mode == "commerce" and (
-            len(saved.items) > 10
-            or len(saved.sources) > 5
-            or (not saved.items and not saved.sources)
-        ):
+        if saved.resolution == "handoff":
+            if saved.sources or saved.items:
+                return safe_reply(mode)
+            return ChatReply(
+                mode=mode,
+                text=saved.text,
+                buttons=mode_buttons(),
+                sources=[],
+                items=[],
+                actions=[support_handoff()],
+                resolution="handoff",
+            )
+        if len(saved.sources) > 5 or len(saved.items) > 10:
             return safe_reply(mode)
 
         hits = [
@@ -270,7 +281,7 @@ class ChatReplyProjector:
         )
         return ChatReply(
             mode=mode,
-            text=grounded_text([hit.excerpt for hit in hits], has_items=bool(cards)),
+            text=saved.text,
             buttons=mode_buttons(),
             sources=sources,
             items=cards,

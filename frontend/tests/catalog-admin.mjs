@@ -43,13 +43,13 @@ try {
     assert.equal(await tab.locator('main img, main script').count(), 0);
   };
   step = 'model draft';
-  await page.getByRole('link', { name: 'Equipment models', exact: true }).click();
-  await page.getByRole('link', { name: 'Create draft', exact: true }).click();
-  await page.getByLabel('Code', { exact: true }).fill('MVP016-MODEL');
-  await page.getByLabel('Name', { exact: true }).fill(attack);
-  await page.getByLabel('Description', { exact: true }).fill(attack);
-  await submit(page, 'Create draft');
-  await expect(page.locator('#catalog-status')).toHaveText('draft');
+  await page.getByRole('link', { name: 'Модели оборудования', exact: true }).click();
+  await page.getByRole('link', { name: 'Создать черновик', exact: true }).click();
+  await page.getByLabel('Код модели', { exact: true }).fill('MVP016-MODEL');
+  await page.getByLabel('Наименование', { exact: true }).fill(attack);
+  await page.getByLabel('Описание', { exact: true }).fill(attack);
+  await submit(page, 'Создать черновик');
+  await expect(page.locator('#catalog-status')).toHaveText('Черновик');
   const modelPath = new URL(page.url()).pathname;
   const modelId = modelPath.split('/').at(-1);
   const models = async () => {
@@ -59,8 +59,8 @@ try {
   };
   assert(!(await models()).items.some(model => model.id === modelId));
   await clearXss(page);
-  await submit(page, 'Publish');
-  await expect(page.locator('#catalog-status')).toHaveText('published');
+  await submit(page, 'Опубликовать');
+  await expect(page.locator('#catalog-status')).toHaveText('Опубликовано');
   assert((await models()).items.some(model => model.id === modelId && model.name === attack));
 
   const created = {};
@@ -68,29 +68,29 @@ try {
   for (const [kind, sku] of [['product', 'MVP016-P'], ['service', 'MVP016-S']]) {
     step = `${kind} draft and publication`;
     await page.goto(`${config.origin}/admin/catalog/items/new`);
-    await page.getByLabel('SKU', { exact: true }).fill(sku);
-    await page.getByLabel('Kind', { exact: true }).selectOption(kind);
-    await page.getByLabel('Name', { exact: true }).fill(`MVP016 ${kind} ${attack}`);
-    await page.getByLabel('Description', { exact: true }).fill(attack);
-    await page.getByLabel('Attributes', { exact: false }).fill(JSON.stringify({ nested: [attack, { quoted: attack }] }));
-    await page.getByLabel('Unit', { exact: true }).fill('unit');
-    await page.getByLabel('Price mode', { exact: true }).selectOption(kind === 'product' ? 'fixed' : 'on_request');
-    await page.getByLabel('Price (decimal', { exact: false }).fill(kind === 'product' ? '123.45' : '');
-    await page.getByLabel('Tax note', { exact: false }).fill(attack);
-    await page.getByLabel('Requires shipping', { exact: false }).selectOption(kind === 'product' ? 'true' : 'false');
-    await submit(page, 'Create draft');
+    await page.getByLabel('Артикул (SKU)', { exact: true }).fill(sku);
+    await page.getByLabel('Тип', { exact: true }).selectOption(kind);
+    await page.getByLabel('Наименование', { exact: true }).fill(`MVP016 ${kind} ${attack}`);
+    await page.getByLabel('Описание', { exact: true }).fill(attack);
+    await page.getByLabel('Характеристики', { exact: false }).fill(JSON.stringify({ nested: [attack, { quoted: attack }] }));
+    await page.getByLabel('Единица измерения', { exact: true }).fill('unit');
+    await page.getByLabel('Режим цены', { exact: true }).selectOption(kind === 'product' ? 'fixed' : 'on_request');
+    await page.getByLabel('Цена (в рублях', { exact: false }).fill(kind === 'product' ? '123.45' : '');
+    await page.getByLabel('Налоговая оговорка', { exact: false }).fill(attack);
+    await page.getByLabel('Требуется доставка', { exact: false }).selectOption(kind === 'product' ? 'true' : 'false');
+    await submit(page, 'Создать черновик');
     await expect(page.locator('#catalog-revision')).toHaveText('1');
     const path = new URL(page.url()).pathname;
     const id = path.split('/').at(-1);
     assert.equal((await publicDetail(id)).status(), 404);
     await clearXss(page);
-    await submit(page, 'Publish');
+    await submit(page, 'Опубликовать');
     await expect(page.locator('#catalog-revision')).toHaveText('2');
     const published = await publicDetail(id);
     assert.equal(published.status(), 200);
     created[kind] = { ...(await published.json()), path };
     assert.equal(created[kind].attributes.nested[0], attack);
-    assert.deepEqual(JSON.parse(await page.getByLabel('Attributes', { exact: false }).inputValue()), { nested: [attack, { quoted: attack }] });
+    assert.deepEqual(JSON.parse(await page.getByLabel('Характеристики', { exact: false }).inputValue()), { nested: [attack, { quoted: attack }] });
   }
   assert.equal(created.service.price, null);
   assert.equal(created.service.requires_shipping, false);
@@ -138,12 +138,12 @@ try {
   const old = await context.newPage();
   await old.goto(page.url());
   await expect(old.locator('input[name=expected_revision]').first()).toHaveValue('2');
-  await page.getByLabel('Name', { exact: true }).fill(`MVP016 renamed ${attack}`);
-  await page.getByLabel('Price (decimal', { exact: false }).fill('234.56');
-  await submit(page, 'Save changes');
+  await page.getByLabel('Наименование', { exact: true }).fill(`MVP016 renamed ${attack}`);
+  await page.getByLabel('Цена (в рублях', { exact: false }).fill('234.56');
+  await submit(page, 'Сохранить изменения');
   await expect(page.locator('#catalog-revision')).toHaveText('3');
-  await submit(old, 'Save changes', 409);
-  await expect(old.getByRole('alert')).toContainText('Reload current data');
+  await submit(old, 'Сохранить изменения', 409);
+  await expect(old.getByRole('alert')).toContainText('Обновите данные');
   await rpc('unchanged');
   await clearXss(page);
 
@@ -169,8 +169,8 @@ try {
 
   step = 'archive service and model';
   await page.goto(`${config.origin}${created.service.path}`);
-  await submit(page, 'Archive');
-  await expect(page.locator('#catalog-status')).toHaveText('archived');
+  await submit(page, 'Перенести в архив');
+  await expect(page.locator('#catalog-status')).toHaveText('В архиве');
   const hidden = await publicDetail(created.service.id);
   assert.equal(hidden.status(), 404);
   const missing = await publicDetail(randomUUID());
@@ -182,8 +182,8 @@ try {
   await search('MVP016');
   await expect(list.getByRole('article')).toHaveCount(1);
   await page.goto(`${config.origin}${modelPath}`);
-  await submit(page, 'Archive');
-  await expect(page.locator('#catalog-status')).toHaveText('archived');
+  await submit(page, 'Перенести в архив');
+  await expect(page.locator('#catalog-status')).toHaveText('В архиве');
   assert(!(await models()).items.some(model => model.id === modelId));
   await rpc('unchanged');
 
@@ -192,7 +192,7 @@ try {
   const staff = await manager.newPage();
   await staffLogin(staff, config, 'manager');
   secrets.push(...(await manager.cookies()).map(cookie => cookie.value));
-  assert.equal(await staff.getByRole('link', { name: 'Catalog items', exact: true }).count(), 0);
+  assert.equal(await staff.getByRole('link', { name: 'Позиции каталога', exact: true }).count(), 0);
   const csrf = await staff.locator('input[name=csrf_token]').first().inputValue();
   secrets.push(csrf);
   for (const path of ['/admin/catalog-items', '/admin/equipment-models', created.product.path, '/admin/catalog/models/new', `${created.product.path}/image`, `${created.product.path}/applicability`]) {

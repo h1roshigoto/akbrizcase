@@ -117,7 +117,7 @@ async def catalog_list(view: StaffBaseView, request: Request, entity: str) -> Re
 
 
 class CatalogItemsView(StaffBaseView):
-    name = "Catalog items"
+    name = "Позиции каталога"
 
     @expose("/catalog-items", methods=["GET"], identity="catalog-items")
     async def items_page(self, request: Request) -> Response:
@@ -125,7 +125,7 @@ class CatalogItemsView(StaffBaseView):
 
 
 class EquipmentModelsView(StaffBaseView):
-    name = "Equipment models"
+    name = "Модели оборудования"
 
     @expose("/equipment-models", methods=["GET"], identity="equipment-models")
     async def models_page(self, request: Request) -> Response:
@@ -133,7 +133,7 @@ class EquipmentModelsView(StaffBaseView):
 
 
 class CatalogEditorView(StaffBaseView):
-    name = "Catalog editor"
+    name = "Редактор каталога"
 
     def is_visible(self, request: Request) -> bool:
         return False

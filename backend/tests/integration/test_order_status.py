@@ -341,7 +341,7 @@ def test_missing_invalid_stale_and_html(
     )
     assert response.status_code == 409
     if form:
-        assert "Reload current order" in response.text
+        assert "Обновить карточку заявки" in response.text
     unchanged(staff_database, before, audit)
     page = status_client.get(f"/admin/orders/{identifier}")
     assert REASON in html.unescape(page.text)
@@ -356,7 +356,7 @@ def test_missing_invalid_stale_and_html(
     ).status_code == (303 if form else 200)
     page = status_client.get(f"/admin/orders/{identifier}")
     assert 'name="expected_version"' not in page.text
-    assert "No further transitions" in page.text
+    assert "Дальнейшие переходы запрещены" in page.text
 
 
 @pytest.mark.parametrize("form", [False, True])

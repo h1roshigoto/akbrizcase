@@ -10,6 +10,21 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
 
+from app.admin.formatting import (
+    format_msk_date,
+    format_msk_datetime,
+    ru_bool,
+    ru_catalog_kind,
+    ru_channel,
+    ru_delivery_status,
+    ru_order_kind,
+    ru_order_source,
+    ru_order_status,
+    ru_price_mode,
+    ru_staff_role,
+    ru_status,
+    ru_visibility,
+)
 from app.admin.security import error_response, request_identity, security_settings
 from app.core.audit import record_staff_event
 from app.core.auth import StaffRole, has_role
@@ -115,7 +130,7 @@ def install_sqladmin(app: FastAPI) -> Admin:
     authentication = StaffAuthentication()
     admin = StaffAdmin(
         app,
-        title="Staff administration",
+        title="Панель управления · ООО «АК Бриз»",
         authentication_backend=authentication,
         templates_dir=str(Path(__file__).parent / "templates"),
     )
@@ -127,6 +142,23 @@ def install_sqladmin(app: FastAPI) -> Admin:
         )
 
     admin.templates.env.globals["staff_csrf"] = staff_csrf
+    admin.templates.env.filters.update(
+        {
+            "msk_dt": format_msk_datetime,
+            "msk_date": format_msk_date,
+            "ru_order_status": ru_order_status,
+            "ru_order_kind": ru_order_kind,
+            "ru_order_source": ru_order_source,
+            "ru_delivery_status": ru_delivery_status,
+            "ru_catalog_kind": ru_catalog_kind,
+            "ru_price_mode": ru_price_mode,
+            "ru_status": ru_status,
+            "ru_visibility": ru_visibility,
+            "ru_staff_role": ru_staff_role,
+            "ru_channel": ru_channel,
+            "ru_bool": ru_bool,
+        }
+    )
     # Import here because the views inherit the staff boundary defined above.
     from app.admin.orders import OrderDetailView, OrdersView
 

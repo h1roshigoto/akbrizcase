@@ -1,14 +1,15 @@
 {% extends "sqladmin/layout.html" %}
 {% block content %}
-<h2>Administrative statistics</h2>
+<h2>Статистика портала</h2>
 <form action="/admin/stats" method="get" class="mb-3">
-  <label for="from">From (UTC, inclusive)</label>
+  <label for="from">С (МСК, включительно)</label>
   <input id="from" name="from" type="date" required value="{{ stats.period.start.isoformat() }}">
-  <label for="to">To (UTC, inclusive)</label>
+  <label for="to">По (МСК, включительно)</label>
   <input id="to" name="to" type="date" required value="{{ stats.period.end.isoformat() }}">
-  <button type="submit" class="btn btn-primary">Apply (maximum 90 days)</button>
-  <a href="/admin/stats">Last 30 UTC days</a>
+  <button type="submit" class="btn btn-primary">Применить (макс. 90 дней)</button>
+  <a href="/admin/stats">Последние 30 дней (МСК)</a>
 </form>
+<p><strong>Период отчёта:</strong> {{ stats.period.start|msk_date }}, 00:00 — {{ stats.period.end|msk_date }}, 23:59 (МСК, UTC+3)</p>
 {% set fb_total = stats.feedback.positive + stats.feedback.negative %}
 <div class="adm-stats">
   <div class="adm-stat"><small>Заявки (новых / всего)</small><b>{{ stats.orders.new }} / {{ stats.orders.total }}</b></div>
@@ -16,43 +17,43 @@
   <div class="adm-stat"><small>Сессии помощника</small><b>{{ stats.sessions.total }}</b></div>
   <div class="adm-stat"><small>Полезность ответов</small><b>{{ ((stats.feedback.positive * 100) // fb_total) ~ '%' if fb_total > 0 else '—' }}</b></div>
 </div>
-<p>Calendar days include both boundaries in UTC. Counts describe only data still stored at query time.
-Retention and deletion can reduce these counts; deleted data is never reconstructed.
-An order that survives personal-data erasure remains counted.</p>
-<p>Order status, session mode and outcome are current values, not immutable historical events.
-Handoff is a referral to a specialist. Resolved records explicit accepted positive feedback.
-Neither handoff nor a created order means a sale, payment or revenue.</p>
-<h3>Orders</h3>
-<p>Filtered by orders.created_at. Chat-linked means a surviving non-null link; source remains chat after session deletion.</p>
+<p>Календарные дни включают обе границы по московскому времени (МСК, UTC+3). Показатели отражают данные, сохранённые в системе на момент запроса.
+Политика хранения и удаления может уменьшать эти счётчики; удалённые записи не восстанавливаются.
+Заявка, оставшаяся в учёте после обезличивания персональных данных, продолжает учитываться.</p>
+<p>Статус заявки, режим сессии и исход являются текущими значениями, а не неизменяемыми историческими событиями.
+Передача оператору означает направление к специалисту. «Решено» фиксирует явную положительную оценку пользователя.
+Ни передача оператору, ни созданная заявка не означают совершённую продажу, оплату или выручку.</p>
+<h3>Заявки</h3>
+<p>Фильтрация по времени создания заявки (МСК). «Связана с чатом» означает действующую ссылку на сессию; источник «Помощник» сохраняется и после удаления сессии.</p>
 <table class="table table-striped">
-  <caption>Orders created in the selected period</caption>
-  <thead><tr><th scope="col">Counter</th><th scope="col">Count</th></tr></thead>
+  <caption>Заявки, созданные за выбранный период (МСК)</caption>
+  <thead><tr><th scope="col">Показатель</th><th scope="col">Количество</th></tr></thead>
   <tbody>
-    {% for key, label in [('total', 'Total orders'), ('commercial', 'Kind: commercial'), ('support', 'Kind: support'), ('new', 'Current status: new'), ('in_progress', 'Current status: in_progress'), ('closed', 'Current status: closed'), ('cancelled', 'Current status: cancelled'), ('site', 'Source: site'), ('chat', 'Source: chat'), ('chat_linked', 'Currently linked to chat')] %}
+    {% for key, label in [('total', 'Всего заявок'), ('commercial', 'Тип: коммерческая'), ('support', 'Тип: поддержка'), ('new', 'Текущий статус: новая'), ('in_progress', 'Текущий статус: в работе'), ('closed', 'Текущий статус: закрыта'), ('cancelled', 'Текущий статус: отменена'), ('site', 'Источник: сайт'), ('chat', 'Источник: помощник'), ('chat_linked', 'Связана с активным чатом')] %}
     <tr><th scope="row">{{ label }}</th><td data-counter="orders.{{ key }}">{{ stats.orders|attr(key) }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
-<h3>Chat sessions</h3>
-<p>Filtered by chat_sessions.created_at. Outcome and mode may change after creation.</p>
+<h3>Сессии помощника</h3>
+<p>Фильтрация по времени создания сессии (МСК). Текущие режим и исход могут изменяться в ходе диалога.</p>
 <table class="table table-striped">
-  <caption>Surviving sessions created in the selected period</caption>
-  <thead><tr><th scope="col">Counter</th><th scope="col">Count</th></tr></thead>
+  <caption>Действующие сессии, созданные за выбранный период (МСК)</caption>
+  <thead><tr><th scope="col">Показатель</th><th scope="col">Количество</th></tr></thead>
   <tbody>
-    {% for key, label in [('total', 'Total sessions'), ('diagnose', 'Current mode: diagnose'), ('knowledge', 'Current mode: knowledge'), ('commerce', 'Current mode: commerce'), ('resolved', 'Current outcome: resolved'), ('handoff', 'Current outcome: handoff (separate referral counter)'), ('unresolved', 'Current outcome: unresolved'), ('no_outcome', 'Current outcome: absent')] %}
+    {% for key, label in [('total', 'Всего сессий'), ('diagnose', 'Текущий режим: диагностика'), ('knowledge', 'Текущий режим: база знаний'), ('commerce', 'Текущий режим: подбор и заказ'), ('resolved', 'Текущий исход: решено'), ('handoff', 'Текущий исход: передача специалисту'), ('unresolved', 'Текущий исход: не решено'), ('no_outcome', 'Текущий исход: не задан')] %}
     <tr><th scope="row">{{ label }}</th><td data-counter="sessions.{{ key }}">{{ stats.sessions|attr(key) }}</td></tr>
     {% endfor %}
   </tbody>
 </table>
-<h3>Explicit accepted feedback</h3>
-<p>Filtered by chat_messages.created_at, independently of session creation date. Counts accepted feedback exchanges,
-not unique people or sessions. Rejected feedback, result views and idempotent replay add no feedback counts.</p>
+<h3>Явные оценки ответов</h3>
+<p>Фильтрация по времени получения оценки (МСК), независимо от даты создания сессии. Учитываются принятые оценки ответов,
+а не уникальные пользователи или сессии. Отклонённые оценки и повторные запросы счётчик не увеличивают.</p>
 <table class="table table-striped">
-  <caption>Accepted feedback exchanges in the selected period</caption>
-  <thead><tr><th scope="col">Counter</th><th scope="col">Count</th></tr></thead>
+  <caption>Принятые оценки ответов за выбранный период (МСК)</caption>
+  <thead><tr><th scope="col">Показатель</th><th scope="col">Количество</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Positive (accepted useful=true)</th><td data-counter="feedback.positive">{{ stats.feedback.positive }}</td></tr>
-    <tr><th scope="row">Negative (accepted useful=false)</th><td data-counter="feedback.negative">{{ stats.feedback.negative }}</td></tr>
+    <tr><th scope="row">Положительные (ответ полезен)</th><td data-counter="feedback.positive">{{ stats.feedback.positive }}</td></tr>
+    <tr><th scope="row">Отрицательные (ответ не помог)</th><td data-counter="feedback.negative">{{ stats.feedback.negative }}</td></tr>
   </tbody>
 </table>
 {% endblock %}

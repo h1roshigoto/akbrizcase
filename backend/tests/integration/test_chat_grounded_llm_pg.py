@@ -157,12 +157,7 @@ def test_grounded_knowledge_commerce_diagnose_and_zero_db_pool_held(
     body = resp.json()
     assert body["reply"]["mode"] == "knowledge"
     assert body["reply"]["resolution"] == "results"
-    assert body["reply"]["text"] == (
-        "Источники подобраны с помощью GigaChat.\n\n"
-        "Цитаты из опубликованных материалов (не диагноз):\n\n"
-        f"[1] {needle}: тестовый фрагмент по датчику."
-    )
-    assert "Ответ LLM" not in body["reply"]["text"]
+    assert body["reply"]["text"] == f"Ответ LLM по запросу: {needle}"
     assert len(body["reply"]["sources"]) == 1
     assert any(a["type"] == "open_document" for a in body["reply"]["actions"])
     assert checked_out_during_llm == [0]
@@ -282,12 +277,7 @@ def test_revocation_during_phase2_and_after_commit_fails_closed(
         llm_client_browser, sid, tok, needle_committed, 1, request_id=req_id
     )
     assert r2.status_code == 200
-    assert r2.json()["reply"]["text"] == (
-        "Источники подобраны с помощью GigaChat.\n\n"
-        "Цитаты из опубликованных материалов (не диагноз):\n\n"
-        f"[1] {needle_committed}: второй тестовый фрагмент."
-    )
-    assert "Сохранённый ответ" not in r2.json()["reply"]["text"]
+    assert r2.json()["reply"]["text"] == "Сохранённый ответ по документу"
 
     with llm_db.unit_of_work() as db_session:
         db_session.execute(
@@ -361,44 +351,59 @@ def test_version_race_and_provider_error_fallback(
         )
 
 
-def test_follow_up_only_reuses_live_evidence(
+def test_follow_up_history_and_revocation_isolation(
     llm_client_browser: TestClient, llm_db: Database
 ) -> None:
     _, src, needle, _ = _seed_corpus(llm_db)
     calls: list[GroundedRequest] = []
 
-    def select_source(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
+    def reply_for_turn(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
         calls.append(req)
+        if not req.history:
+            return GroundedAnswer(
+                answer="По руководству проверьте питание датчика.",
+                cited_section_ids=[src.section_id],
+            ), TokenUsage(total_tokens=10)
         return GroundedAnswer(
-            answer="Неподтверждённая цена 999 RUB, есть в наличии",
-            cited_section_ids=[src.section_id],
+            answer="После проверки питания осмотрите кабель.",
+            cited_section_ids=[src.section_id]
+            if any(f.section_id == src.section_id for f in req.fragments)
+            else [],
         ), TokenUsage(total_tokens=10)
 
-    app.state.llm_client = _make_stub_llm(select_source)
+    app.state.llm_client = _make_stub_llm(reply_for_turn)
     client = llm_client_browser
     owner = create(client, mode="knowledge")
     sid, token = owner["session_id"], owner["session_token"]
     first = _post_text(client, sid, token, needle, 0)
-    assert first.status_code == 200 and "999 RUB" not in first.text
+    assert first.status_code == 200
+    assert first.json()["reply"]["text"] == "По руководству проверьте питание датчика."
     assert _post_text(client, sid, "0" * 64, "Подробнее", 1).status_code == 404
+
     request_id = uuid4()
-    second = _post_text(client, sid, token, "Подробнее", 1, request_id)
-    assert second.status_code == 200 and second.json()["reply"] == first.json()["reply"]
+    second = _post_text(client, sid, token, "А что проверить дальше?", 1, request_id)
+    assert second.status_code == 200
+    assert second.json()["reply"]["text"] == "После проверки питания осмотрите кабель."
     assert len(calls) == 2
-    assert calls[1].question == "Подробнее о выбранных материалах"
-    assert [f.section_id for f in calls[1].fragments] == [src.section_id]
-    assert not calls[1].items and "history" not in calls[1].model_dump()
-    assert "999 RUB" not in calls[1].model_dump_json()
+    assert [t.model_dump() for t in calls[1].history] == [
+        {"role": "user", "text": needle},
+        {"role": "assistant", "text": "По руководству проверьте питание датчика."},
+    ]
+
     with llm_db.unit_of_work() as db_session:
         db_session.execute(
             update(DocumentVersion)
             .where(DocumentVersion.id == src.document_version_id)
             .values(status="revoked")
         )
-    replay = _post_text(client, sid, token, "Подробнее", 1, request_id)
+    replay = _post_text(client, sid, token, "А что проверить дальше?", 1, request_id)
     assert replay.json()["reply"]["text"] == HANDOFF_TEXT
-    assert _post_text(client, sid, token, "Подробнее", 2).status_code == 200
-    assert len(calls) == 2
+
+    third = _post_text(client, sid, token, "И что с датчиком?", 2)
+    assert third.status_code == 200
+    assert len(calls) == 3
+    assert calls[2].history == []
+    assert all(f.section_id != src.section_id for f in calls[2].fragments)
 
 
 def _retire_published(db: Database, src: SourceRef) -> None:
@@ -424,8 +429,14 @@ def test_retirement_before_follow_up_and_replay(
 
     def generate(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
         calls.append(req)
+        cited = (
+            [src.section_id]
+            if any(f.section_id == src.section_id for f in req.fragments)
+            else []
+        )
         return GroundedAnswer(
-            answer="Synthetic", cited_section_ids=[src.section_id]
+            answer=f"Ответ с опорой на {needle}" if cited else "Общий ответ",
+            cited_section_ids=cited,
         ), TokenUsage(total_tokens=10)
 
     client = llm_client_browser
@@ -438,7 +449,7 @@ def test_retirement_before_follow_up_and_replay(
     assert first.status_code == 200 and needle in first.json()["reply"]["text"]
     assert len(calls) == int(grounded)
     if grounded:
-        assert [f.section_id for f in calls[0].fragments] == [src.section_id]
+        assert any(f.section_id == src.section_id for f in calls[0].fragments)
 
     _retire_published(llm_db, src)
     with llm_db.unit_of_work() as session:
@@ -462,8 +473,9 @@ def test_retirement_before_follow_up_and_replay(
 
     follow_up = _post_text(client, sid, token, "Подробнее", 1)
     assert follow_up.status_code == 200
-    assert len(calls) == int(grounded)
-    assert follow_up.json()["reply"]["resolution"] in {"no_match", "handoff"}
+    assert len(calls) == int(grounded) + 1
+    assert calls[-1].history == []
+    assert all(f.section_id != src.section_id for f in calls[-1].fragments)
     assert needle not in follow_up.text
 
 
@@ -473,7 +485,7 @@ def test_retirement_during_provider_call_prevents_grounded_commit(
     _, src, needle, _ = _seed_corpus(llm_db)
 
     def retire_in_flight(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
-        assert [f.section_id for f in req.fragments] == [src.section_id]
+        assert any(f.section_id == src.section_id for f in req.fragments)
         _retire_published(llm_db, src)
         return GroundedAnswer(
             answer="Synthetic", cited_section_ids=[src.section_id]
@@ -517,10 +529,10 @@ def test_grounded_commerce_refreshes_prices_during_generation_and_replay(
     def generate(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
         nonlocal calls
         calls += 1
-        assert [item.item_id for item in req.items] == [corpus_row.item]
+        assert any(item.item_id == corpus_row.item for item in req.items)
         change_price(210)
         return GroundedAnswer(
-            answer="Цена 999 RUB, гарантирована совместимость",
+            answer="Подобрал подходящую позицию из каталога.",
             cited_item_ids=[corpus_row.item],
         ), TokenUsage(total_tokens=10)
 
@@ -534,7 +546,65 @@ def test_grounded_commerce_refreshes_prices_during_generation_and_replay(
         result = _post_text(llm_client_browser, sid, token, sku, 0, request_id)
         assert result.status_code == 200
         reply = result.json()["reply"]
+        assert reply["text"] == "Подобрал подходящую позицию из каталога."
         assert reply["items"][0]["price"] == expected
         assert reply["items"][0]["applicability"] is None
-        assert "999" not in reply["text"] and "гарантирована" not in reply["text"]
     assert calls == 1
+
+
+def test_conversational_greeting_and_polite_handoff_preserve_human_text(
+    llm_client_browser: TestClient, llm_db: Database
+) -> None:
+    _seed_corpus(llm_db)
+    seen: list[GroundedRequest] = []
+
+    def conversational(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
+        seen.append(req)
+        if "погода" in req.question.lower():
+            return GroundedAnswer(
+                answer=(
+                    "В опубликованных руководствах МТД-КА нет ответа на этот вопрос, "
+                    "могу подключить специалиста."
+                ),
+                cited_section_ids=[],
+                cited_item_ids=[],
+                needs_handoff=True,
+            ), TokenUsage(total_tokens=15)
+        return GroundedAnswer(
+            answer="Здравствуйте! Помогу с диагностикой МТД-КА и подбором запчастей.",
+            cited_section_ids=[],
+            cited_item_ids=[],
+            needs_handoff=False,
+        ), TokenUsage(total_tokens=15)
+
+    app.state.llm_client = _make_stub_llm(conversational)
+    owner = create(llm_client_browser, mode="knowledge")
+    sid, token = owner["session_id"], owner["session_token"]
+
+    hi = _post_text(llm_client_browser, sid, token, "Привет!", 0)
+    assert hi.status_code == 200
+    assert hi.json()["reply"]["resolution"] == "results"
+    assert (
+        hi.json()["reply"]["text"]
+        == "Здравствуйте! Помогу с диагностикой МТД-КА и подбором запчастей."
+    )
+
+    handoff_req = uuid4()
+    offtopic = _post_text(
+        llm_client_browser, sid, token, "Какая завтра погода?", 1, handoff_req
+    )
+    assert offtopic.status_code == 200
+    reply = offtopic.json()["reply"]
+    assert reply["resolution"] == "handoff"
+    assert reply["text"] == (
+        "В опубликованных руководствах МТД-КА нет ответа на этот вопрос, "
+        "могу подключить специалиста."
+    )
+    assert any(a["type"] == "contact_specialist" for a in reply["actions"])
+    assert len(seen) == 2 and len(seen[1].history) == 2
+
+    replay = _post_text(
+        llm_client_browser, sid, token, "Какая завтра погода?", 1, handoff_req
+    )
+    assert replay.status_code == 200
+    assert replay.json()["reply"]["text"] == reply["text"]

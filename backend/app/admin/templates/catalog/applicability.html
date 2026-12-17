@@ -6,46 +6,46 @@
 {% endmacro %}
 {% macro expert(link) %}
 <input type="hidden" name="evidence_section_id" value="{{ link.evidence_section_id }}">
-<p><label>Expert name <input name="expert_name" value="{{ link.expert_name or '' }}" minlength="3" maxlength="200" required></label></p>
-<p><label>Review reference <input name="review_reference" value="{{ link.review_reference or '' }}" minlength="3" maxlength="200" required></label></p>
-<p><label>Expert approval time (ISO 8601 with timezone) <input name="approved_at" value="{{ link.approved_at.isoformat() if link.approved_at else '' }}" required></label></p>
-<p><label>Expert decision <select name="decision"><option value="approved">approved</option></select></label></p>
-<p><label><input type="checkbox" name="applicability_checked" value="true" required> Expert has checked this exact applicability</label></p>
+<p><label>ФИО / имя эксперта <input name="expert_name" value="{{ link.expert_name or '' }}" minlength="3" maxlength="200" required></label></p>
+<p><label>Ссылка на заключение (реквизиты) <input name="review_reference" value="{{ link.review_reference or '' }}" minlength="3" maxlength="200" required></label></p>
+<p><label>Время утверждения экспертом (ISO 8601 с часовым поясом, напр. +03:00) <input name="approved_at" value="{{ link.approved_at.isoformat() if link.approved_at else '' }}" required></label></p>
+<p><label>Решение эксперта <select name="decision"><option value="approved">Одобрено</option></select></label></p>
+<p><label><input type="checkbox" name="applicability_checked" value="true" required> Эксперт проверил данную точную применимость</label></p>
 {% endmacro %}
 {% block content %}
-<h2>Applicability: {{ row.name }}</h2>
-<p><a href="/admin/catalog/items/{{ row.id }}">Back to item</a>. Revision: {{ row.revision }}.</p>
-<p>Expert review and administrative permission to disclose the fact are separate actions. Technical validation does not independently verify the expert's qualifications.</p>
-<p>Permission for the fact does not publish the evidence text. Internal evidence remains private; public confirmed can have no sources. Document visibility is managed by the existing protected document workflow.</p>
-<h3>Create candidate</h3>
+<h2>Применимость: {{ row.name }}</h2>
+<p><a href="/admin/catalog/items/{{ row.id }}">Назад к позиции</a>. Ревизия: {{ row.revision }}.</p>
+<p>Экспертная проверка и административное разрешение на публикацию факта применимости выполняются раздельно. Техническая валидация не заменяет оценку квалификации эксперта.</p>
+<p>Разрешение раскрытия факта применимости не публикует текст доказательного фрагмента. Внутренние документы остаются закрытыми; видимость документов управляется в разделе документов.</p>
+<h3>Создать кандидата применимости</h3>
 <form method="post" action="/admin/catalog/items/{{ row.id }}/applicability/candidate">
 {{ binding(row, none) }}
-<p><label>Equipment model UUID <input name="model_id" required></label></p>
-<p><label>Exact evidence section UUID <input name="evidence_section_id" required></label></p>
-<button type="submit">Create candidate</button></form>
+<p><label>UUID модели оборудования <input name="model_id" required></label></p>
+<p><label>UUID доказательного раздела <input name="evidence_section_id" required></label></p>
+<button type="submit">Создать кандидата</button></form>
 {% for link, model, document, version in links %}
-<section aria-label="Applicability {{ model.code }}">
+<section aria-label="Применимость {{ model.code }}">
 <h3>{{ model.code }} — {{ model.name }}</h3>
-<p>Exact section: {{ link.evidence_section_id }}. Evidence: {{ document.title }}; {{ document.visibility }}; document {{ document.status }}; version {{ version.status }}.</p>
-<p>Fact disclosure permission: <strong>{{ link.public_allowed }}</strong>. Evidence text visibility: <strong>{{ document.visibility }}</strong> (separate permission).</p>
+<p>Раздел: {{ link.evidence_section_id }}. Доказательство: {{ document.title }}; видимость: {{ document.visibility|ru_visibility }}; статус документа: {{ document.status|ru_status }}; статус версии: {{ version.status|ru_status }}.</p>
+<p>Публикация факта разрешена: <strong>{{ link.public_allowed|ru_bool }}</strong>. Видимость текста доказательства: <strong>{{ document.visibility|ru_visibility }}</strong> (отдельное разрешение).</p>
 <form method="post" action="/admin/catalog/items/{{ row.id }}/applicability/replace">
 {{ binding(row, model) }}
-<p><label>Replacement evidence section UUID <input name="evidence_section_id" required></label></p>
-<button type="submit">Replace evidence and clear review</button></form>
-<h4>Record expert review</h4>
+<p><label>Новый UUID доказательного раздела <input name="evidence_section_id" required></label></p>
+<button type="submit">Заменить доказательство и сбросить проверку</button></form>
+<h4>Зафиксировать экспертную проверку</h4>
 <form method="post" action="/admin/catalog/items/{{ row.id }}/applicability/review">
 {{ binding(row, model) }}{{ expert(link) }}
-<button type="submit">Record expert review</button></form>
+<button type="submit">Зафиксировать проверку эксперта</button></form>
 {% if reviews.get(model.id) %}
-<h4>Separate administrative permission</h4>
+<h4>Отдельное административное разрешение</h4>
 <form method="post" action="/admin/catalog/items/{{ row.id }}/applicability/publish">
 {{ binding(row, model) }}{{ expert(link) }}
 <input type="hidden" name="review_event_id" value="{{ reviews[model.id] }}">
-<p><label>Publication approval reference <input name="publication_reference" minlength="3" maxlength="200" required></label></p>
-<p><label><input type="checkbox" name="fact_publication_allowed" value="true" required> Allow public disclosure of this applicability fact</label></p>
-<button type="submit">Allow fact publication</button></form>
+<p><label>Реквизиты разрешения на публикацию <input name="publication_reference" minlength="3" maxlength="200" required></label></p>
+<p><label><input type="checkbox" name="fact_publication_allowed" value="true" required> Разрешить публичное отображение этого факта применимости</label></p>
+<button type="submit">Разрешить публикацию факта</button></form>
 {% endif %}
-{% for operation, label in [('revoke','Revoke fact permission'),('preview','Technical preview')] %}
+{% for operation, label in [('revoke','Отозвать разрешение на публикацию факта'),('preview','Технический предпросмотр')] %}
 <form method="post" action="/admin/catalog/items/{{ row.id }}/applicability/{{ operation }}">
 {{ binding(row, model) }}<button type="submit">{{ label }}</button></form>
 {% endfor %}

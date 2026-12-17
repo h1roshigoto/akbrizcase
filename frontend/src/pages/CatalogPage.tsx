@@ -312,7 +312,7 @@ export function CatalogPage({
       {drawerOpen && <SelectionDrawer onClose={() => setDrawerOpen(false)}>
         <SelectedItems source={source} selection={selection} onOpen={id => { navigate('#catalog'); openItem(id) }} onRequest={openRequest} />
       </SelectionDrawer>}
-      {!chatOpen && view !== 'home' && !requestOpen && <div className="fab-rail"><a className="fab" href="#chat" aria-label="Открыть помощника"><span className="lbl">Помощник</span><span className="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a1 1 0 0 1 1 1v1.1A7 7 0 0 1 19 11v1h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1v1a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1v-1a7 7 0 0 1 6-6.9V3a1 1 0 0 1 1-1Zm-3 9a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z" /></svg></span></a></div>}
+      {!chatOpen && view !== 'home' && !requestOpen && !supportOpen && <div className="fab-rail"><a className="fab" href="#chat" aria-label="Открыть помощника"><span className="lbl">Помощник</span><span className="ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a1 1 0 0 1 1 1v1.1A7 7 0 0 1 19 11v1h1a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1h-1v1a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3v-1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1v-1a7 7 0 0 1 6-6.9V3a1 1 0 0 1 1-1Zm-3 9a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm6 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z" /></svg></span></a></div>}
       {view === 'home' || requestOpen ? <ReferenceFooter navigate={navigate} onContacts={openContacts} /> : <SiteFooter />}
     </>
   )

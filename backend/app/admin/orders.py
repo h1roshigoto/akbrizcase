@@ -79,7 +79,7 @@ def order_status(
 
 
 class OrdersView(StaffBaseView):
-    name = "Orders"
+    name = "Заявки"
     required_role = "manager"
 
     @expose("/orders", methods=["GET"], identity="orders")
@@ -102,7 +102,7 @@ class OrdersView(StaffBaseView):
 
 
 class OrderDetailView(StaffBaseView):
-    name = "Order details"
+    name = "Карточка заявки"
     required_role = "manager"
 
     def is_visible(self, request: Request) -> bool:

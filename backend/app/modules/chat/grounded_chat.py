@@ -1,7 +1,8 @@
 """Three-phase grounded LLM chat orchestration without holding DB locks."""
 
 import hashlib
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from typing import cast
 from uuid import UUID
 
@@ -14,7 +15,7 @@ from app.modules.catalog.repository import CatalogRepository
 from app.modules.catalog.service import CatalogNotFound, CatalogService
 from app.modules.chat.access import ChatExpired, ChatNotFound, require_owner
 from app.modules.chat.actions import ActionRejected, ActionValidator
-from app.modules.chat.diagnosis import DiagnosisState
+from app.modules.chat.diagnosis import HANDOFF_TEXT, DiagnosisState
 from app.modules.chat.handoff import support_handoff
 from app.modules.chat.message_request import minimized_input
 from app.modules.chat.message_state import GroundedMeta, grounded_digest
@@ -25,10 +26,10 @@ from app.modules.chat.mode_router import (
     mode_buttons,
 )
 from app.modules.chat.models import ChatMessage
-from app.modules.chat.projection import ChatReplyProjector, grounded_text
 from app.modules.kb.access import PUBLIC_VIEWER
 from app.modules.kb.read_service import KnowledgeReadService, SourceNotFound
 from app.modules.llm import (
+    ConversationTurn,
     GigaChatClient,
     GroundedCatalogItem,
     GroundedFragment,
@@ -61,12 +62,202 @@ class PreparedGroundedContext:
     items: list[GroundedCatalogItem]
     allowed_section_ids: frozenset[UUID]
     allowed_item_ids: frozenset[UUID]
+    history: list[ConversationTurn] = field(default_factory=list)
+
+
+_UUID_HEX = (
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+    r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
+_UUID_BRACKETED_RE = re.compile(rf"\s*[\(\[]\s*{_UUID_HEX}\s*[\)\]]")
+_UUID_OPENING_RE = re.compile(rf"([\(\[])\s*{_UUID_HEX}\s*(?:[-—:,]\s*)?")
+_UUID_BARE_RE = re.compile(rf"(?:\s*[-—:,])?\s*\b{_UUID_HEX}\b")
+_EMPTY_PARENS_RE = re.compile(r"\(\s*\)|\[\s*\]")
+_CITED_FRAGMENT_LINE_RE = re.compile(
+    r"^\s*(?:Цитируем(?:ый|ые)\s+фрагмент(?:ы)?"
+    r"|Использованн(?:ый|ые)\s+(?:фрагмент(?:ы)?|источник(?:и)?)"
+    r"(?:\s+документов)?"
+    r"|Источники(?:\s+документов)?)"
+    r"\s*:.*$",
+    re.IGNORECASE,
+)
+_MULTISPACE_RE = re.compile(r"[ \t]{2,}")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([.,!?;:])")
+
+_TOKEN_RE = re.compile(r"[а-яёa-z0-9-]{3,}")
+_STOPWORDS = frozenset(
+    {
+        "как",
+        "что",
+        "это",
+        "при",
+        "для",
+        "или",
+        "если",
+        "где",
+        "чем",
+        "кто",
+        "подскажите",
+        "скажите",
+        "объясни",
+        "объясните",
+        "почему",
+        "можно",
+        "нужно",
+        "нужен",
+        "нужна",
+        "нужны",
+        "привет",
+        "здравствуйте",
+        "помоги",
+        "помогите",
+        "какие",
+        "какой",
+        "какая",
+        "может",
+        "могут",
+        "есть",
+        "бывает",
+        "делать",
+        "делаешь",
+        "дела",
+        "наш",
+        "наша",
+        "наши",
+        "нас",
+        "вам",
+        "нам",
+        "перестал",
+        "постоянно",
+        "подробнее",
+        "расскажи",
+        "расскажите",
+        "спасибо",
+        "понятно",
+    }
+)
+
+
+def _query_tokens(question: str) -> list[str]:
+    lowered = question.lower()
+    expanded: list[str] = []
+    if re.search(r"мтд[\s-]?ка[\s-]?0?1\b", lowered):
+        expanded.append("мтд-ка-01")
+    if re.search(r"мтд[\s-]?ка[\s-]?18\b", lowered):
+        expanded.append("мтд-ка-18")
+
+    raw = list(dict.fromkeys(_TOKEN_RE.findall(lowered)))
+    filtered = [tok for tok in raw if tok not in _STOPWORDS]
+    tokens = list(dict.fromkeys([*expanded, *(filtered or raw)]))
+
+    extra: list[str] = []
+    for tok in tokens:
+        if tok.startswith(("ламп", "огон", "светодиод", "мига", "горит")):
+            extra.append("индикатор")
+        if tok.startswith(("пищ", "звук", "сирен", "динамик")):
+            extra.extend(("динамик", "тревога"))
+        if tok.startswith(("включа", "выключа", "розет", "напряж", "питани")):
+            extra.append("питание")
+    return list(dict.fromkeys([*tokens, *extra]))
+
+
+def _sanitize_answer_text(text: str) -> str:
+    """Strip leaked UUIDs, citation-label artifacts and ** bold markers."""
+    cleaned_lines: list[str] = []
+    for raw_line in text.splitlines():
+        if _CITED_FRAGMENT_LINE_RE.match(raw_line):
+            continue
+        line = raw_line.replace("**", "")
+        line = _UUID_BRACKETED_RE.sub("", line)
+        line = _UUID_OPENING_RE.sub(r"\1", line)
+        line = _UUID_BARE_RE.sub("", line)
+        line = _EMPTY_PARENS_RE.sub("", line)
+        line = re.sub(r"\(\s+", "(", line)
+        line = re.sub(r"\s+\)", ")", line)
+        line = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", line)
+        line = _MULTISPACE_RE.sub(" ", line).strip()
+        if line or (cleaned_lines and cleaned_lines[-1] != ""):
+            cleaned_lines.append(line)
+    return "\n".join(cleaned_lines).strip()
+
+
+def _recent_history(
+    session: Session, session_id: UUID, knowledge: KnowledgeReadService
+) -> tuple[list[ConversationTurn], list[UUID]]:
+    """Load up to 3 verified text pairs and their still-valid section_ids."""
+    rows = list(
+        session.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.session_id == session_id)
+            .order_by(ChatMessage.state_version_after.desc())
+            .limit(8)
+        )
+    )
+    pairs: list[tuple[ConversationTurn, ConversationTurn, list[UUID]]] = []
+    for msg in reversed(rows):
+        inp = msg.input if isinstance(msg.input, dict) else None
+        resp = msg.response if isinstance(msg.response, dict) else None
+        if not inp or inp.get("type") != "text":
+            continue
+        user_val = inp.get("value")
+        if not isinstance(user_val, str) or not user_val.strip():
+            continue
+        reply = resp.get("reply") if resp else None
+        if not isinstance(reply, dict) or reply.get("resolution") not in {
+            "results",
+            "handoff",
+        }:
+            continue
+        reply_text = reply.get("text")
+        if (
+            not isinstance(reply_text, str)
+            or not reply_text.strip()
+            or reply_text == HANDOFF_TEXT
+        ):
+            continue
+        raw_sources = reply.get("sources")
+        cited_ids: list[UUID] = []
+        valid_sources = True
+        if isinstance(raw_sources, list):
+            for src in raw_sources:
+                raw_sid = src.get("section_id") if isinstance(src, dict) else None
+                if isinstance(raw_sid, str):
+                    try:
+                        cited_ids.append(UUID(raw_sid))
+                    except ValueError:
+                        valid_sources = False
+                        break
+        if not valid_sources:
+            continue
+        if cited_ids:
+            try:
+                for sid in cited_ids:
+                    knowledge.get_grounded_excerpt(sid)
+            except SourceNotFound:
+                continue
+        pairs.append(
+            (
+                ConversationTurn(role="user", text=user_val.strip()[:800]),
+                ConversationTurn(role="assistant", text=reply_text.strip()[:800]),
+                cited_ids,
+            )
+        )
+    kept = pairs[-3:]
+    turns: list[ConversationTurn] = []
+    for user_turn, assistant_turn, _ in kept:
+        turns.append(user_turn)
+        turns.append(assistant_turn)
+    history_section_ids = list(
+        dict.fromkeys(sid for _, _, sids in reversed(kept) for sid in sids)
+    )
+    return turns, history_section_ids
 
 
 @dataclass(frozen=True)
 class GroundedCandidate:
     mode: ChatMode
     model: str
+    answer: str
     cited_section_ids: list[UUID]
     cited_item_ids: list[UUID]
     needs_handoff: bool
@@ -117,71 +308,51 @@ def prepare_grounded_context(
         return None
     knowledge = KnowledgeReadService(session, PUBLIC_VIEWER)
     catalog = CatalogService(CatalogRepository(session))
+    history, history_section_ids = _recent_history(session, row.id, knowledge)
+    tokens = _query_tokens(question)
 
-    # Explicit continuation only. Never copy free text or prior responses into
-    # a provider request. Reproject the last exchange under current ACL first.
-    follow_up = question.strip().casefold().rstrip("?.!") in {
-        "подробнее",
-        "расскажите подробнее",
-        "можно подробнее",
-    }
-    if follow_up:
-        last = session.scalar(
-            select(ChatMessage).where(
-                ChatMessage.session_id == row.id,
-                ChatMessage.state_version_after == row.state_version,
-            )
-        )
-        if last is None:
-            return None
-        reply = ChatReplyProjector(session).message(
-            last, cast(ChatMode, row.mode), current=row
-        )
-        if reply.mode != row.mode or reply.resolution != "results":
-            return None
-        try:
-            kb_hits = [
-                knowledge.get_grounded_excerpt(s.section_id) for s in reply.sources
-            ]
-        except SourceNotFound:
-            return None
-        cards = reply.items
-        question = "Подробнее о выбранных материалах"
-    else:
-        kb_hits = knowledge.search(KnowledgeQuery(q=question, limit=5)).items
-        cards = (
-            catalog.items(CatalogQuery(q=question, limit=10)).items
-            if row.mode == "commerce"
-            else []
-        )
-        # Free-form input may contain names, identifiers or other private text.
-        # Only pass a literal public search term already present in the evidence.
-        public_fields = [
-            field
-            for hit in kb_hits
-            for field in (hit.excerpt, hit.source.title, hit.source.section)
-        ] + [field for card in cards for field in (card.sku, card.name)]
-        term = question.strip().casefold()
-        if (
-            not term
-            or len(term) > 1000
-            or not any(term in field.casefold() for field in public_fields)
-        ):
-            return None
-        question = term
-
-    fragments = [
-        GroundedFragment(
-            section_id=hit.source.section_id,
-            title=f"{hit.source.title}: {hit.source.section}"[:300],
-            text=hit.excerpt[:8000],
-        )
-        for hit in kb_hits
+    matched_ids: list[UUID] = [
+        hit.source.section_id
+        for hit in knowledge.search(KnowledgeQuery(q=question, limit=5)).items
     ]
+    if len(matched_ids) < 6 and tokens:
+        or_query = " OR ".join(tokens[:10])
+        for hit in knowledge.search(KnowledgeQuery(q=or_query, limit=5)).items:
+            if hit.source.section_id not in matched_ids:
+                matched_ids.append(hit.source.section_id)
+    for sid in history_section_ids:
+        if sid not in matched_ids:
+            matched_ids.append(sid)
+
+    fragments: list[GroundedFragment] = []
+    seen_sids: set[UUID] = set()
+    for sid, title, body_text in knowledge.assistant_sections(
+        section_ids=matched_ids[:6], limit=6
+    ):
+        if sid not in seen_sids and title.strip() and body_text.strip():
+            seen_sids.add(sid)
+            fragments.append(
+                GroundedFragment(section_id=sid, title=title, text=body_text[:3500])
+            )
+
+    if len(fragments) < 12:
+        for sid, title, body_text in knowledge.assistant_sections(limit=24):
+            if sid not in seen_sids and title.strip() and body_text.strip():
+                seen_sids.add(sid)
+                fragments.append(
+                    GroundedFragment(section_id=sid, title=title, text=body_text[:800])
+                )
+                if len(fragments) >= 12:
+                    break
 
     cat_items: list[GroundedCatalogItem] = []
-    if row.mode == "commerce":
+    seen_item_ids: set[UUID] = set()
+
+    def _append_catalog(cards: list[CatalogCard]) -> None:
         for card in cards:
+            if card.id in seen_item_ids or len(cat_items) >= 12:
+                continue
+            seen_item_ids.add(card.id)
             cat_items.append(
                 GroundedCatalogItem(
                     item_id=card.id,
@@ -190,6 +361,15 @@ def prepare_grounded_context(
                     price_label=_price_label(card),
                 )
             )
+
+    _append_catalog(catalog.items(CatalogQuery(q=question, limit=10)).items)
+    if len(cat_items) < 12:
+        for tok in tokens[:5]:
+            _append_catalog(catalog.items(CatalogQuery(q=tok, limit=5)).items)
+            if len(cat_items) >= 12:
+                break
+    if len(cat_items) < 12:
+        _append_catalog(catalog.items(CatalogQuery(limit=12)).items)
 
     if not fragments and not cat_items:
         return None
@@ -201,6 +381,7 @@ def prepare_grounded_context(
         items=cat_items,
         allowed_section_ids=frozenset(f.section_id for f in fragments),
         allowed_item_ids=frozenset(i.item_id for i in cat_items),
+        history=history,
     )
 
 
@@ -214,15 +395,21 @@ def run_grounded_llm(
                 question=ctx.question,
                 fragments=ctx.fragments,
                 items=ctx.items,
+                history=ctx.history,
             )
         )
     except LLMError:
+        return None
+
+    clean_answer = _sanitize_answer_text(answer.answer)
+    if not clean_answer:
         return None
 
     if answer.needs_handoff:
         return GroundedCandidate(
             mode=ctx.mode,
             model=client.settings.model,
+            answer=clean_answer,
             cited_section_ids=[],
             cited_item_ids=[],
             needs_handoff=True,
@@ -232,21 +419,13 @@ def run_grounded_llm(
         return None
     if any(iid not in ctx.allowed_item_ids for iid in answer.cited_item_ids):
         return None
-
-    if ctx.mode == "knowledge" and (
-        answer.cited_item_ids or not 1 <= len(answer.cited_section_ids) <= 5
-    ):
-        return None
-    if ctx.mode == "commerce" and (
-        len(answer.cited_item_ids) > 10
-        or len(answer.cited_section_ids) > 5
-        or (not answer.cited_item_ids and not answer.cited_section_ids)
-    ):
+    if len(answer.cited_section_ids) > 5 or len(answer.cited_item_ids) > 10:
         return None
 
     return GroundedCandidate(
         mode=ctx.mode,
         model=client.settings.model,
+        answer=clean_answer,
         cited_section_ids=answer.cited_section_ids,
         cited_item_ids=answer.cited_item_ids,
         needs_handoff=False,
@@ -259,6 +438,21 @@ def materialize_grounded_reply(
     """Phase 3 inside write UoW: live ACL/catalog recheck before committing reply."""
     router = ModeRouter(session)
     if candidate.needs_handoff:
+        if candidate.answer:
+            reply = ChatReply(
+                mode=candidate.mode,
+                text=candidate.answer,
+                buttons=mode_buttons(),
+                sources=[],
+                items=[],
+                actions=[support_handoff()],
+                resolution="handoff",
+            )
+            meta = GroundedMeta(
+                model=candidate.model,
+                content_digest=grounded_digest(candidate.mode, reply.text, [], []),
+            )
+            return RouterResult(state, reply, "llm_handoff"), meta
         return router._handoff(state, "llm_handoff"), None
 
     knowledge = KnowledgeReadService(session, PUBLIC_VIEWER)
@@ -267,12 +461,10 @@ def materialize_grounded_reply(
 
     try:
         sources: list[SourceRef] = []
-        excerpts: list[str] = []
         doc_actions: list[ChatAction] = []
         for sid in candidate.cited_section_ids:
             hit = knowledge.get_grounded_excerpt(sid)
             sources.append(hit.source)
-            excerpts.append(hit.excerpt)
             doc_actions.append(
                 actions_validator.validate(
                     OpenDocumentAction(type="open_document", payload=hit.source)
@@ -311,7 +503,7 @@ def materialize_grounded_reply(
     )
     reply = ChatReply(
         mode=candidate.mode,
-        text=grounded_text(excerpts, has_items=bool(cards)),
+        text=candidate.answer,
         buttons=mode_buttons(),
         sources=sources,
         items=cards,
