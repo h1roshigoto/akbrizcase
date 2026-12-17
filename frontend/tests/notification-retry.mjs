@@ -34,11 +34,11 @@ try {
   const failed = await exchange('fail');
   const page = await context.newPage();
   await page.goto(`${config.origin}/admin/login`);
-  await page.getByLabel('Login', { exact: true }).fill('browser-manager');
-  await page.getByLabel('Password', { exact: true }).fill(config.passwords.manager);
+  await page.getByLabel('Логин', { exact: true }).fill('browser-manager');
+  await page.getByLabel('Пароль', { exact: true }).fill(config.passwords.manager);
   const [loggedIn] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/admin/auth/login'),
-    page.getByRole('button', { name: 'Log in', exact: true }).click(),
+    page.getByRole('button', { name: 'Войти', exact: true }).click(),
   ]);
   assert.equal(loggedIn.status(), 303);
   await page.waitForURL(`${config.origin}/admin/`);
@@ -48,7 +48,7 @@ try {
   assert.equal(initial.headers()['cache-control'], 'no-store');
   assert((await initial.securityDetails()).protocol.startsWith('TLS'));
   const notification = page.locator('section[aria-labelledby=notification]');
-  assert((await notification.innerText()).includes('failed'));
+  assert((await notification.innerText()).includes('Ошибка доставки'));
   const form = notification.locator('form');
   assert.equal(await form.getAttribute('method'), 'post');
   const csrf = await form.locator('input[name=csrf_token]').inputValue();
@@ -61,12 +61,12 @@ try {
   assert.equal(retried.headers().location, `/admin/orders/${failed.order_id}`);
   await page.waitForURL(url);
   await page.waitForLoadState();
-  assert((await notification.innerText()).includes('pending'));
+  assert((await notification.innerText()).includes('Ожидает отправки'));
   assert.equal(await notification.getByRole('button').count(), 0);
   await exchange('retried'); // PG verifies pending before worker is released
   await exchange('send'); // existing tick and actual SMTP transport, no mocked send
   await page.reload();
-  assert((await notification.innerText()).includes('sent'));
+  assert((await notification.innerText()).includes('Отправлено'));
   assert.equal(await page.getByRole('button', { name: 'Повторить уведомление', exact: true }).count(), 0);
   const conflict = await context.request.post(url + '/retry-notification', {
     form: { csrf_token: csrf }, headers: { Origin: config.origin }, maxRedirects: 0,

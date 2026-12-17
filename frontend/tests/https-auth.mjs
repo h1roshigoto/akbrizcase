@@ -55,18 +55,18 @@ try {
     const initial = await page.goto(`${config.origin}/admin/login`);
     assert.equal(initial.status(), 200);
     assert.equal(await page.evaluate(() => window.isSecureContext), true);
-    await page.getByLabel('Login', { exact: true }).fill(`browser-${role}`);
-    await page.getByLabel('Password', { exact: true }).fill(config.passwords[role]);
+    await page.getByLabel('Логин', { exact: true }).fill(`browser-${role}`);
+    await page.getByLabel('Пароль', { exact: true }).fill(config.passwords[role]);
     const [loginResponse] = await Promise.all([
       page.waitForResponse(response => new URL(response.url()).pathname === '/admin/auth/login'),
-      page.getByRole('button', { name: 'Log in', exact: true }).click(),
+      page.getByRole('button', { name: 'Войти', exact: true }).click(),
     ]);
     if (loginResponse.status() !== 303) {
       const body = await loginResponse.json();
       assert.fail(`Browser login returned ${loginResponse.status()} ${body.error?.code}`);
     }
     await page.waitForURL(`${config.origin}/admin/`);
-    await page.getByRole('button', { name: 'Log out', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Выйти', exact: true }).waitFor();
     const cookies = await context.cookies();
     const cookie = cookies.find(item => item.name === '__Host-staff_session');
     assert(cookie && cookie.secure && cookie.httpOnly && cookie.sameSite === 'Strict');
@@ -92,28 +92,28 @@ try {
     assert.equal(protectedResponse.headers()['cache-control'], 'no-store');
     const tls = await protectedResponse.securityDetails();
     assert(tls.protocol.startsWith('TLS'));
-    await page.getByRole('link', { name: 'Orders', exact: true }).click();
+    await page.getByRole('link', { name: 'Заявки', exact: true }).click();
     await page.waitForURL(`${config.origin}/admin/orders`);
     assert(!(await page.locator('main').innerText()).includes(supportDescription));
-    await page.getByRole('link', { name: String(receipts.commercial.number), exact: true }).click();
+    await page.getByRole('link', { name: `№${receipts.commercial.number}`, exact: true }).click();
     const detailUrl = page.url();
     const orderText = await page.locator('main').innerText();
-    assert(orderText.includes(`Order ${receipts.commercial.number}`));
-    assert(orderText.includes('Current status / version'));
-    assert(orderText.includes('Known subtotal (may be partial)'));
-    assert(orderText.includes('Requires quotation'));
-    assert(orderText.includes('pending_quote'));
-    assert(orderText.includes('pending'));
+    assert(orderText.includes(`Заявка №${receipts.commercial.number}`));
+    assert(orderText.includes('Текущий статус / версия'));
+    assert(orderText.includes('Известная сумма (может быть неполной)'));
+    assert(orderText.includes('Требуется расчёт'));
+    assert(orderText.includes('Требует расчёта'));
+    assert(orderText.includes('Ожидает отправки'));
     assert(orderText.includes(consent.version));
-    assert(orderText.includes('Consent evidence') && orderText.includes('request_form'));
-    assert(orderText.includes('Status history') && orderText.includes('System'));
+    assert(orderText.includes('Подтверждение согласия на обработку ПДн') && orderText.includes('Форма заявки на сайте'));
+    assert(orderText.includes('История статусов') && orderText.includes('Система'));
     for (const item of selected) {
       assert(orderText.includes(item.sku) && orderText.includes(item.name));
     }
     assert.equal(await page.locator('table').first().locator('tbody tr').count(), 2);
     assert.equal(await page.locator('form').count(), 2); // Logout and narrow status action.
-    assert.equal(await page.getByRole('button', { name: 'Change status', exact: true }).count(), 1);
-    assert.equal(await page.getByRole('button', { name: /edit|delete|retry/i }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Изменить статус', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: /edit|delete|retry|редактировать|удалить|повторить/i }).count(), 0);
     const jsonResponse = await context.request.get(`${config.origin}/api/v1/admin/orders`);
     assert.equal(jsonResponse.status(), 200);
     assert.equal(jsonResponse.headers()['cache-control'], 'no-store');
@@ -156,7 +156,7 @@ try {
     // Submit the real server-rendered logout form with its CSRF token.
     await Promise.all([
       page.waitForURL(`${config.origin}/admin/login`),
-      page.getByRole('button', { name: 'Log out', exact: true }).click(),
+      page.getByRole('button', { name: 'Выйти', exact: true }).click(),
     ]);
     assert(!(await context.cookies()).some(item => item.name === '__Host-staff_session'));
     const revoked = await context.request.get(`${config.origin}/admin/`, {

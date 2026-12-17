@@ -22,8 +22,8 @@ export async function catalogMedia({ browser, context, page, origin, created, su
     for (const [kind, file] of [['product', 'frontend/tests/fixtures/mvp026-product.jpg'], ['service', 'frontend/tests/fixtures/mvp026-service.png']]) {
       const item = created[kind];
       await page.goto(`${origin}${item.path}/image`);
-      await page.getByLabel('Image file', { exact: true }).setInputFiles(file);
-      await submit(page, 'Upload image');
+      await page.getByLabel('Файл изображения', { exact: true }).setInputFiles(file);
+      await submit(page, 'Загрузить изображение');
       attached[kind] = await detail(item.id);
       assert.equal(attached[kind].revision, (kind === 'product' ? 3 : 2) + 1);
       assert(attached[kind].image_url);
@@ -48,8 +48,8 @@ export async function catalogMedia({ browser, context, page, origin, created, su
     await react.screenshot({ path: '/tmp/mvp026-react-images.png', fullPage: true });
 
     await page.goto(`${origin}${created.product.path}/image`);
-    await page.getByLabel('Image file', { exact: true }).setInputFiles('frontend/tests/fixtures/mvp026-service.png');
-    await submit(page, 'Replace image');
+    await page.getByLabel('Файл изображения', { exact: true }).setInputFiles('frontend/tests/fixtures/mvp026-service.png');
+    await submit(page, 'Заменить изображение');
     const replacement = await detail(created.product.id);
     assert.equal(replacement.revision, attached.product.revision + 1);
     assert.notEqual(replacement.image_url, attached.product.image_url);
@@ -57,13 +57,13 @@ export async function catalogMedia({ browser, context, page, origin, created, su
     await show();
     await expect(results.getByRole('article').filter({ hasText: created.product.sku }).locator('img')).toHaveAttribute('src', replacement.image_url);
 
-    await page.getByLabel('Image file', { exact: true }).setInputFiles({ name: 'invalid.png', mimeType: 'image/png', buffer: Buffer.from('SYNTHETIC invalid image') });
-    await submit(page, 'Replace image', 422);
+    await page.getByLabel('Файл изображения', { exact: true }).setInputFiles({ name: 'invalid.png', mimeType: 'image/png', buffer: Buffer.from('SYNTHETIC invalid image') });
+    await submit(page, 'Заменить изображение', 422);
     assert.equal((await detail(created.product.id)).image_url, replacement.image_url);
     assert.equal((await anonymous.request.get(origin + replacement.image_url)).status(), 200);
     for (const kind of ['product', 'service']) {
       await page.goto(`${origin}${created[kind].path}/image`);
-      await submit(page, 'Remove image');
+      await submit(page, 'Удалить изображение');
       assert.equal((await detail(created[kind].id)).image_url, null);
     }
     await show();
