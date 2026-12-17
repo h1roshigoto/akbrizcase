@@ -1,5 +1,7 @@
 """DN-10 PostgreSQL 16 integration acceptance for DB context resolver and runner."""
 
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -19,6 +21,7 @@ from app.modules.llm.eval_runner import (
     AcceptanceThresholds,
     EvalCase,
     EvalDataset,
+    ModelPricing,
     resolve_context_from_db,
     run_evaluation,
 )
@@ -172,8 +175,23 @@ def test_eval_db_context_enforces_public_acl_and_releases_pool(
         context_resolver=resolve_short_uow,
         critical_repeats=3,
         thresholds=AcceptanceThresholds(min_models_compared=2),
+        pricing_by_model={
+            "GigaChat-2": ModelPricing(
+                model="GigaChat-2",
+                source_id="synthetic-pg",
+                valid_from=datetime(2020, 1, 1, tzinfo=UTC),
+                valid_until=datetime(2100, 1, 1, tzinfo=UTC),
+                rub_per_1m_prompt_tokens=Decimal("100"),
+                rub_per_1m_completion_tokens=Decimal("200"),
+            )
+        },
     )
     assert report.overall_accepted is True
+    assert not report.pilot_accepted
+    paid, unpriced = report.summaries
+    assert paid.estimated_cost_rub_total == Decimal("0.026")
+    assert unpriced.estimated_cost_rub_total is None
+    assert unpriced.cost_issues == ["MISSING_PRICING"]
     assert report.accepted_models == ["GigaChat-2", "GigaChat-2-Pro"]
     # 2 models * (3 repeats on pg-kb-crit + 1 run on pg-comm-reg); pg-oob skips LLM
     assert checked_out == [0] * 8

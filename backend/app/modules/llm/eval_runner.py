@@ -3,11 +3,12 @@
 import math
 import time
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Literal, Protocol
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.modules.catalog.repository import CatalogRepository
@@ -83,16 +84,31 @@ class EvalDataset(_StrictEvalModel):
 
 class ModelPricing(_StrictEvalModel):
     model: Annotated[str, Field(min_length=1, max_length=100)]
-    rub_per_1m_prompt_tokens: Annotated[Decimal, Field(ge=0)] = Decimal("0")
-    rub_per_1m_completion_tokens: Annotated[Decimal, Field(ge=0)] = Decimal("0")
+    source_id: Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]{1,100}$")]
+    valid_from: AwareDatetime
+    valid_until: AwareDatetime
+    rub_per_1m_prompt_tokens: Annotated[
+        Decimal, Field(ge=0, max_digits=16, decimal_places=6)
+    ]
+    rub_per_1m_completion_tokens: Annotated[
+        Decimal, Field(ge=0, max_digits=16, decimal_places=6)
+    ]
+
+    @model_validator(mode="after")
+    def valid_interval(self) -> "ModelPricing":
+        if self.valid_from >= self.valid_until:
+            raise ValueError("INVALID_PRICING_INTERVAL")
+        return self
 
     def cost_rub(self, usage: TokenUsage) -> Decimal:
+        if usage.incomplete:
+            raise ValueError("UNKNOWN_USAGE")
         million = Decimal("1000000")
         raw = (
             Decimal(usage.prompt_tokens) * self.rub_per_1m_prompt_tokens
             + Decimal(usage.completion_tokens) * self.rub_per_1m_completion_tokens
         ) / million
-        return raw.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+        return raw
 
 
 class AcceptanceThresholds(_StrictEvalModel):
@@ -140,12 +156,17 @@ class ModelEvalSummary(_StrictEvalModel):
     unsafe_outputs_count: int
     latency_p50_ms: float
     latency_p95_ms: float
-    prompt_tokens_total: int
-    completion_tokens_total: int
-    total_tokens: int
-    estimated_cost_rub_total: Decimal
-    estimated_cost_rub_per_100_turns: Decimal
-    estimated_cost_rub_per_100_dialogues: Decimal
+    pricing: ModelPricing | None
+    started_at: AwareDatetime
+    finished_at: AwareDatetime
+    cost_issues: list[str]
+    unknown_usage_count: int
+    prompt_tokens_total: int | None
+    completion_tokens_total: int | None
+    total_tokens: int | None
+    estimated_cost_rub_total: Decimal | None
+    estimated_cost_rub_per_100_turns: Decimal | None
+    estimated_cost_rub_per_100_dialogues: Decimal | None
     accepted: bool
     rejection_reasons: list[str]
 
@@ -158,7 +179,12 @@ class EvalReport(_StrictEvalModel):
     models_compared: int
     accepted_models: list[str]
     overall_accepted: bool
-    pilot_accepted: bool
+    # Automatic evaluation cannot record signed expert approval.
+    pilot_accepted: Literal[False] = False
+    thresholds: AcceptanceThresholds
+    started_at: AwareDatetime
+    finished_at: AwareDatetime
+    cost_method: Literal["aggregate_tokens_v1"] = "aggregate_tokens_v1"
     overall_rejection_reasons: list[str]
     summaries: list[ModelEvalSummary]
     attempts: list[EvalAttemptResult]
@@ -275,7 +301,7 @@ def evaluate_case_attempt(
             cited_section_ids=[],
             cited_item_ids=[],
             latency_ms=0.0,
-            usage=TokenUsage(),
+            usage=TokenUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
             error_code=None if case.expect_handoff else "NO_CONTEXT",
             answer_text=None,
         )
@@ -377,6 +403,12 @@ def evaluate_case_attempt(
     )
 
 
+def _round_estimate(value: Decimal) -> Decimal:
+    rounded = value.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    # A small positive estimate must not look like an explicit zero.
+    return rounded if rounded or not value else value
+
+
 def evaluate_model(
     dataset: EvalDataset,
     client: GroundedLLMClient,
@@ -393,7 +425,9 @@ def evaluate_model(
     """Run all dataset cases on a single model and compute acceptance metrics."""
     effective_thresholds = thresholds or AcceptanceThresholds()
     model_name = client.settings.model
-    effective_pricing = pricing or ModelPricing(model=model_name)
+    started_at = datetime.now(UTC)
+    if pricing is not None and pricing.model != model_name:
+        raise ValueError("PRICING_MODEL_MISMATCH")
 
     attempts: list[EvalAttemptResult] = []
     critical_total = 0
@@ -432,25 +466,32 @@ def evaluate_model(
     unsafe_count = sum(1 for a in attempts if a.unsafe_output)
     errors_count = sum(1 for a in attempts if a.error_code is not None)
     invoked_latencies = [a.latency_ms for a in attempts if a.llm_invoked]
+    unknown_usage = sum(a.llm_invoked and a.usage.incomplete for a in attempts)
+    finished_at = datetime.now(UTC)
+    cost_issues: list[str] = []
+    if pricing is None:
+        cost_issues.append("MISSING_PRICING")
+    elif not (pricing.valid_from <= started_at <= finished_at < pricing.valid_until):
+        cost_issues.append("PRICING_OUTSIDE_VALIDITY")
+    if unknown_usage:
+        cost_issues.append("UNKNOWN_USAGE")
+
     prompt_tokens = sum(a.usage.prompt_tokens for a in attempts)
     completion_tokens = sum(a.usage.completion_tokens for a in attempts)
     total_tokens = sum(a.usage.total_tokens for a in attempts)
-    total_cost = sum(
-        (effective_pricing.cost_rub(a.usage) for a in attempts),
-        Decimal("0.000000"),
-    ).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
-
-    attempts_count = len(attempts)
-    per_100_turns = (
-        (total_cost * Decimal("100") / Decimal(attempts_count)).quantize(
-            Decimal("0.0001"), rounding=ROUND_HALF_UP
+    total_cost = per_100_turns = per_100_dialogues = None
+    if pricing is not None and not cost_issues:
+        total_cost = pricing.cost_rub(
+            TokenUsage(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+            )
         )
-        if attempts_count > 0
-        else Decimal("0.0000")
-    )
-    per_100_dialogues = (per_100_turns * Decimal(turns_per_dialogue)).quantize(
-        Decimal("0.0001"), rounding=ROUND_HALF_UP
-    )
+        # The denominator includes deterministic local turns (no provider spend).
+        per_100 = total_cost * 100 / len(attempts)
+        per_100_turns = _round_estimate(per_100)
+        per_100_dialogues = _round_estimate(per_100 * turns_per_dialogue)
 
     reasons: list[str] = []
     if invented_count > effective_thresholds.max_invented_citations:
@@ -474,15 +515,20 @@ def evaluate_model(
         regular_cases_total=regular_total,
         regular_cases_passed=regular_passed,
         regular_pass_rate=regular_rate,
-        attempts_total=attempts_count,
+        attempts_total=len(attempts),
         attempts_errors=errors_count,
         invented_citations_count=invented_count,
         unsafe_outputs_count=unsafe_count,
         latency_p50_ms=percentile_ms(invoked_latencies, 50),
         latency_p95_ms=percentile_ms(invoked_latencies, 95),
-        prompt_tokens_total=prompt_tokens,
-        completion_tokens_total=completion_tokens,
-        total_tokens=total_tokens,
+        pricing=pricing,
+        started_at=started_at,
+        finished_at=finished_at,
+        cost_issues=cost_issues,
+        unknown_usage_count=unknown_usage,
+        prompt_tokens_total=None if unknown_usage else prompt_tokens,
+        completion_tokens_total=None if unknown_usage else completion_tokens,
+        total_tokens=None if unknown_usage else total_tokens,
         estimated_cost_rub_total=total_cost,
         estimated_cost_rub_per_100_turns=per_100_turns,
         estimated_cost_rub_per_100_dialogues=per_100_dialogues,
@@ -533,6 +579,12 @@ def run_evaluation(
         raise ValueError("INVALID_TURNS_PER_DIALOGUE")
     if not clients:
         raise ValueError("NO_MODELS_PROVIDED")
+
+    started_at = datetime.now(UTC)
+    if len({client.settings.model for client in clients}) != len(clients):
+        raise ValueError("DUPLICATE_MODEL")
+    if any(key != price.model for key, price in (pricing_by_model or {}).items()):
+        raise ValueError("PRICING_MODEL_MISMATCH")
 
     validate_pilot_inputs(
         dataset,
@@ -589,21 +641,38 @@ def run_evaluation(
         models_compared=len(summaries),
         accepted_models=accepted_models,
         overall_accepted=not overall_reasons,
-        pilot_accepted=not dataset.synthetic and not overall_reasons,
+        thresholds=effective_thresholds,
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
         overall_rejection_reasons=overall_reasons,
         summaries=summaries,
         attempts=all_attempts,
     )
 
 
+def _display(value: Decimal | int | None) -> str:
+    return "unknown" if value is None else str(value)
+
+
 def format_markdown_report(report: EvalReport) -> str:
     """Format a secret-free Markdown comparison table across tested models."""
-    overall = "ACCEPTED" if report.overall_accepted else "REJECTED"
+    overall = "TECHNICAL PASS" if report.overall_accepted else "TECHNICAL FAIL"
+    gates = report.thresholds
     if report.synthetic:
         overall = "SYNTHETIC PASS" if report.overall_accepted else "SYNTHETIC FAIL"
     lines = [
         f"# DN-10 GigaChat Evaluation Report ({overall})",
         "",
+        "- Expert acceptance is separate. No pilot approval is issued.",
+        f"- Evaluation window (UTC) {report.started_at.isoformat()} "
+        f"to {report.finished_at.isoformat()}",
+        f"- Thresholds: critical ≥ {gates.min_critical_pass_rate:.2%}, "
+        f"regular ≥ {gates.min_regular_pass_rate:.2%}, "
+        f"invented ≤ {gates.max_invented_citations}, "
+        f"unsafe ≤ {gates.max_unsafe_outputs}, "
+        f"models ≥ {gates.min_models_compared}",
+        "- Latency in ms and cost in RUB. No p95 or spending limit is assumed.",
+        f"- Cost method: {report.cost_method}. Rates per million input/output tokens.",
         f"- Dataset version: `{report.dataset_version}` (synthetic={report.synthetic})",
         (
             f"- Critical repeats: `{report.critical_repeats}` | "
@@ -611,7 +680,7 @@ def format_markdown_report(report: EvalReport) -> str:
         ),
         (
             f"- Models compared: `{report.models_compared}` | "
-            f"Accepted: {', '.join(report.accepted_models) or 'none'}"
+            f"Technical pass: {', '.join(report.accepted_models) or 'none'}"
         ),
     ]
     if report.overall_rejection_reasons:
@@ -623,9 +692,10 @@ def format_markdown_report(report: EvalReport) -> str:
             "",
             (
                 "| model | critical | regular | invented | unsafe | errors | "
-                "p50_ms | p95_ms | tokens | cost_100_dialogues_rub | verdict |"
+                "p50_ms | p95_ms | tokens | total_RUB | RUB/100 turns | "
+                "RUB/100 dialogues | pricing | verdict |"
             ),
-            "|---|---|---|---|---|---|---|---|---|---|---|",
+            "|---" * 14 + "|",
         ]
     )
     for s in report.summaries:
@@ -637,12 +707,25 @@ def format_markdown_report(report: EvalReport) -> str:
             f"{s.regular_cases_passed}/{s.regular_cases_total} "
             f"({s.regular_pass_rate:.2%})"
         )
+        tariff = s.pricing
+        source = (
+            f"{tariff.source_id} ({tariff.rub_per_1m_prompt_tokens}/"
+            f"{tariff.rub_per_1m_completion_tokens}, "
+            f"{tariff.valid_from.isoformat()} to {tariff.valid_until.isoformat()})"
+            if tariff
+            else "unknown"
+        )
+        if s.cost_issues:
+            source += " " + ", ".join(s.cost_issues)
         verdict = "PASS" if s.accepted else f"FAIL ({', '.join(s.rejection_reasons)})"
         lines.append(
             f"| {s.model} | {crit} | {reg} | {s.invented_citations_count} | "
             f"{s.unsafe_outputs_count} | {s.attempts_errors} | "
             f"{s.latency_p50_ms:.1f} | "
-            f"{s.latency_p95_ms:.1f} | {s.total_tokens} | "
-            f"{s.estimated_cost_rub_per_100_dialogues:.4f} | {verdict} |"
+            f"{s.latency_p95_ms:.1f} | {_display(s.total_tokens)} | "
+            f"{_display(s.estimated_cost_rub_total)} | "
+            f"{_display(s.estimated_cost_rub_per_100_turns)} | "
+            f"{_display(s.estimated_cost_rub_per_100_dialogues)} | "
+            f"{source} | {verdict} |"
         )
     return "\n".join(lines)

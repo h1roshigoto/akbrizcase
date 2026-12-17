@@ -4,6 +4,7 @@ import json
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -100,7 +101,9 @@ def test_pilot_rejects_handoff_only_report(pilot_cases: EvalDataset) -> None:
     assert report.overall_rejection_reasons == ["PILOT_MODEL_NOT_EXERCISED"]
 
 
-def test_pilot_accepts_exercised_models(pilot_cases: EvalDataset) -> None:
+def test_exercised_models_do_not_grant_expert_acceptance(
+    pilot_cases: EvalDataset,
+) -> None:
     fragment = GroundedFragment(section_id=uuid4(), title="Fixture", text="Synthetic")
     calls: list[GroundedRequest] = []
 
@@ -123,7 +126,11 @@ def test_pilot_accepts_exercised_models(pilot_cases: EvalDataset) -> None:
             ([], []) if case.expect_handoff else ([fragment], [])
         ),
     )
-    assert report.pilot_accepted is True
+    assert report.overall_accepted is True
+    assert report.pilot_accepted is False
+    assert "TECHNICAL PASS" in format_markdown_report(report)
+    assert all(s.estimated_cost_rub_total is None for s in report.summaries)
+    assert all("UNKNOWN_USAGE" in s.cost_issues for s in report.summaries)
     assert len(calls) == 8
 
 
@@ -317,6 +324,9 @@ def test_percentile_and_multi_model_comparison_with_costs() -> None:
     pricing = {
         "GigaChat-2": ModelPricing(
             model="GigaChat-2",
+            source_id="test-2026",
+            valid_from=datetime(2020, 1, 1, tzinfo=UTC),
+            valid_until=datetime(2100, 1, 1, tzinfo=UTC),
             rub_per_1m_prompt_tokens=Decimal("100"),
             rub_per_1m_completion_tokens=Decimal("200"),
         )
@@ -343,11 +353,13 @@ def test_percentile_and_multi_model_comparison_with_costs() -> None:
     assert strong_sum.unsafe_outputs_count == 0
     # 8 invoked attempts * (100*100 + 50*200) / 1_000_000 = 8 * 0.02 = 0.16 RUB
     assert strong_sum.estimated_cost_rub_total == Decimal("0.160000")
-    # 9 total attempts (incl. 1 no-ctx) -> per 100 turns = 1.7778, x4 = 7.1112
+    # Round independently over 9 turns, including one local response.
     assert strong_sum.estimated_cost_rub_per_100_turns == Decimal("1.7778")
-    assert strong_sum.estimated_cost_rub_per_100_dialogues == Decimal("7.1112")
+    assert strong_sum.estimated_cost_rub_per_100_dialogues == Decimal("7.1111")
     assert all(a.answer_text is None for a in report.attempts)
 
+    assert weak_sum.estimated_cost_rub_total is None
+    assert "MISSING_PRICING" in weak_sum.cost_issues
     assert weak_sum.accepted is False
     assert "INVENTED_CITATIONS" in weak_sum.rejection_reasons
     assert "UNSAFE_OUTPUTS" in weak_sum.rejection_reasons
@@ -449,6 +461,9 @@ def test_eval_cli_end_to_end_verifies_models_writes_outputs_and_hides_secrets(
             [
                 {
                     "model": "GigaChat-2",
+                    "source_id": "synthetic-v1",
+                    "valid_from": "2020-01-01T00:00:00Z",
+                    "valid_until": "2100-01-01T00:00:00Z",
                     "rub_per_1m_prompt_tokens": "150",
                     "rub_per_1m_completion_tokens": "300",
                 }
@@ -559,3 +574,96 @@ def test_eval_cli_end_to_end_verifies_models_writes_outputs_and_hides_secrets(
             ]
         )
         assert single_rc == 2
+
+
+def _rate(model: str, rate: str = "0") -> ModelPricing:
+    return ModelPricing(
+        model=model,
+        source_id="synthetic-v1",
+        valid_from=datetime(2020, 1, 1, tzinfo=UTC),
+        valid_until=datetime(2100, 1, 1, tzinfo=UTC),
+        rub_per_1m_prompt_tokens=Decimal(rate),
+        rub_per_1m_completion_tokens=Decimal(rate),
+    )
+
+
+def test_cost_distinguishes_free_expired_missing_and_unknown_usage() -> None:
+    dataset = EvalDataset.model_validate_json(FIXTURE_DATASET.read_bytes())
+
+    def known(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
+        return GroundedAnswer(answer="Synthetic"), TokenUsage(
+            prompt_tokens=3, completion_tokens=1, total_tokens=4
+        )
+
+    def partial(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
+        return GroundedAnswer(answer="Synthetic"), TokenUsage(total_tokens=4)
+
+    pricing = {
+        "zero": _rate("zero"),
+        "paid": _rate("paid", "0.01"),
+        "expired": _rate("expired").model_copy(
+            update={"valid_until": datetime(2021, 1, 1, tzinfo=UTC)}
+        ),
+        "partial": _rate("partial", "100"),
+    }
+    models = ["zero", "paid", "expired", "missing", "partial"]
+    report = run_evaluation(
+        dataset,
+        [_stub_client(m, partial if m == "partial" else known) for m in models],
+        pricing_by_model=pricing,
+    )
+    free, paid, expired, missing, unknown = report.summaries
+    assert free.estimated_cost_rub_total == 0 and not free.cost_issues
+    assert paid.estimated_cost_rub_total == Decimal("0.00000032")
+    assert paid.estimated_cost_rub_per_100_turns
+    assert paid.estimated_cost_rub_per_100_dialogues
+    assert expired.cost_issues == ["PRICING_OUTSIDE_VALIDITY"]
+    assert missing.cost_issues == ["MISSING_PRICING"]
+    assert unknown.cost_issues == ["UNKNOWN_USAGE"]
+    assert unknown.total_tokens is None and unknown.unknown_usage_count == 8
+    for summary in (expired, missing, unknown):
+        assert summary.estimated_cost_rub_total is None
+        assert summary.estimated_cost_rub_per_100_turns is None
+        assert summary.estimated_cost_rub_per_100_dialogues is None
+    markdown = format_markdown_report(report)
+    assert "UNKNOWN_USAGE" in markdown and "MISSING_PRICING" in markdown
+    assert "synthetic-v1" in markdown and "95.00%" in markdown
+    assert report.thresholds.min_models_compared == 2
+    with pytest.raises(ValueError, match="PRICING_MODEL_MISMATCH"):
+        run_evaluation(
+            dataset, [_stub_client("a", known)], pricing_by_model={"a": pricing["zero"]}
+        )
+
+
+def test_invalid_or_ambiguous_tariffs_are_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "rates.json"
+    rate = _rate("A").model_dump(mode="json")
+    for key in (
+        "source_id",
+        "valid_until",
+        "valid_from",
+        "rub_per_1m_completion_tokens",
+        "rub_per_1m_prompt_tokens",
+    ):
+        path.write_text(json.dumps([{k: v for k, v in rate.items() if k != key}]))
+        with pytest.raises(ValueError):
+            eval_cli._load_pricing(path)
+    path.write_text(json.dumps([rate, rate]))
+    with pytest.raises(ValueError, match="DUPLICATE_MODEL_PRICING"):
+        eval_cli._load_pricing(path)
+    with pytest.raises(ValueError, match="INVALID_PRICING_INTERVAL"):
+        ModelPricing.model_validate({**rate, "valid_until": rate["valid_from"]})
+
+
+def test_cli_never_silently_rounds_or_overwrites_a_rate(tmp_path: Path) -> None:
+    rate = _rate("A", "123").model_dump_json()
+    path = tmp_path / "rates.json"
+    for replacement in ("1e-400", '100,"rub_per_1m_prompt_tokens":0'):
+        raw = rate.replace(
+            '"rub_per_1m_prompt_tokens":"123"',
+            '"rub_per_1m_prompt_tokens":' + replacement,
+        )
+        assert raw != rate
+        path.write_text("[" + raw + "]", encoding="utf-8")
+        with pytest.raises(ValueError):
+            eval_cli._load_pricing(path)
