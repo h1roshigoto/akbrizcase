@@ -262,6 +262,7 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
         assert answer.cited_section_ids == [sec_id]
         assert answer.cited_item_ids == [item_id]
         assert usage.total_tokens == 75
+        assert not usage.incomplete
         sent_messages = state["chat_payloads"][0]["messages"]
         assert [m["role"] for m in sent_messages] == [
             "system",
@@ -404,14 +405,16 @@ def test_client_retries_401_429_503_and_rejects_failures() -> None:
         )
 
         # 401 refresh then success
-        ans, _ = client.generate_grounded(req)
+        ans, usage = client.generate_grounded(req)
+        assert usage.incomplete
         assert ans.answer == "Готово"
         assert counters["oauth"] == 2
 
         # 429 retry then success
         counters["comp"] = 0
         counters["mode"] = "429_then_ok"
-        ans, _ = client.generate_grounded(req)
+        ans, usage = client.generate_grounded(req)
+        assert usage.incomplete
         assert ans.answer == "Готово"
         assert counters["comp"] == 2
 

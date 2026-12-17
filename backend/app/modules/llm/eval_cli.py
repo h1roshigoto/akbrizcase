@@ -62,6 +62,8 @@ def _load_pricing(path: Path) -> dict[str, ModelPricing]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     adapter = TypeAdapter(list[ModelPricing])
     entries = adapter.validate_python(raw)
+    if len({entry.model for entry in entries}) != len(entries):
+        raise ValueError("DUPLICATE_MODEL_PRICING")
     return {entry.model: entry for entry in entries}
 
 

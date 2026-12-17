@@ -364,7 +364,10 @@ class GigaChatClient:
                 self.ledger.record_usage(reservation, usage.total_tokens)
             content = _extract_content(data)
             answer = parse_grounded_output(content)
-            usage = usage or TokenUsage()
+            usage = usage or TokenUsage(incomplete=True)
+            if auth_refreshed or attempt:
+                # Prior attempts reserved quota, but their billed usage is unknown.
+                usage = usage.model_copy(update={"incomplete": True})
             self._emit_metrics("OK", started, usage)
             return answer, usage
         except LLMError as err:
@@ -397,6 +400,7 @@ def _extract_usage(data: dict[str, object]) -> TokenUsage | None:
     if not known_components <= total <= MAX_TOKEN_COUNT:
         return None
     return TokenUsage(
+        incomplete=prompt is None or completion is None or known_components != total,
         prompt_tokens=prompt or 0,
         completion_tokens=completion or 0,
         total_tokens=total,
