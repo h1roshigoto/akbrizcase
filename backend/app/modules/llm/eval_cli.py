@@ -5,6 +5,7 @@ import json
 import sys
 from contextlib import ExitStack
 from dataclasses import replace
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from pydantic import TypeAdapter, ValidationError
@@ -59,7 +60,20 @@ def _load_dataset(path: Path) -> EvalDataset:
 
 
 def _load_pricing(path: Path) -> dict[str, ModelPricing]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("DUPLICATE_PRICING_FIELD")
+        return obj
+
+    try:
+        raw = json.loads(
+            path.read_text(encoding="utf-8"),
+            parse_float=Decimal,
+            object_pairs_hook=unique_fields,
+        )
+    except InvalidOperation:
+        raise ValueError("INVALID_PRICING_DECIMAL") from None
     adapter = TypeAdapter(list[ModelPricing])
     entries = adapter.validate_python(raw)
     if len({entry.model for entry in entries}) != len(entries):

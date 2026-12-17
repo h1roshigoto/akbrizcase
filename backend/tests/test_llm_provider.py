@@ -377,7 +377,11 @@ def test_client_retries_401_429_503_and_rejects_failures() -> None:
                                 }
                             }
                         ],
-                        "usage": {"total_tokens": 10},
+                        "usage": {
+                            "prompt_tokens": 6,
+                            "completion_tokens": 4,
+                            "total_tokens": 10,
+                        },
                     }
                 ).encode()
             )

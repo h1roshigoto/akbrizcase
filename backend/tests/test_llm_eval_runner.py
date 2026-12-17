@@ -653,3 +653,17 @@ def test_invalid_or_ambiguous_tariffs_are_rejected(tmp_path: Path) -> None:
         eval_cli._load_pricing(path)
     with pytest.raises(ValueError, match="INVALID_PRICING_INTERVAL"):
         ModelPricing.model_validate({**rate, "valid_until": rate["valid_from"]})
+
+
+def test_cli_never_silently_rounds_or_overwrites_a_rate(tmp_path: Path) -> None:
+    rate = _rate("A", "123").model_dump_json()
+    path = tmp_path / "rates.json"
+    for replacement in ("1e-400", '100,"rub_per_1m_prompt_tokens":0'):
+        raw = rate.replace(
+            '"rub_per_1m_prompt_tokens":"123"',
+            '"rub_per_1m_prompt_tokens":' + replacement,
+        )
+        assert raw != rate
+        path.write_text("[" + raw + "]", encoding="utf-8")
+        with pytest.raises(ValueError):
+            eval_cli._load_pricing(path)
