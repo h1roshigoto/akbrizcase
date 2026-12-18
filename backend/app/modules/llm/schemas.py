@@ -93,9 +93,21 @@ class GroundedAnswer(StrictLLMModel):
 
 
 class TokenUsage(StrictLLMModel):
+    # A total can settle a reservation without proving a billable breakdown.
+    incomplete: bool = False
     prompt_tokens: Annotated[int, Field(ge=0)] = 0
     completion_tokens: Annotated[int, Field(ge=0)] = 0
     total_tokens: Annotated[int, Field(ge=0)] = 0
+
+    @model_validator(mode="after")
+    def check_breakdown(self) -> "TokenUsage":
+        fields = {"prompt_tokens", "completion_tokens", "total_tokens"}
+        if (
+            not fields <= self.model_fields_set
+            or self.total_tokens != self.prompt_tokens + self.completion_tokens
+        ):
+            object.__setattr__(self, "incomplete", True)
+        return self
 
 
 class LLMCallMetrics(StrictLLMModel):
