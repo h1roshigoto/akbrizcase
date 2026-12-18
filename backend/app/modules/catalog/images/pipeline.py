@@ -188,7 +188,13 @@ class ImagePipeline:
     ) -> None:
         self.root = root
         self.scanner = _scanner if _scanner is not None else ClamAV()
-        self.admission = _admission if _admission is not None else FileAdmission(root)
+        # Verified reads typically release a slot in milliseconds. Retry promptly
+        # during bursts, backing off to the usual cadence under sustained load.
+        self.admission = (
+            _admission
+            if _admission is not None
+            else FileAdmission(root, initial_poll_interval=0.002)
+        )
         self.heavy_admission = (
             _heavy_admission
             if _heavy_admission is not None

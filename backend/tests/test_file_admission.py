@@ -6,9 +6,11 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from app.modules.kb.files import admission as admission_module
 from app.modules.kb.files.admission import FileAdmission
 from app.modules.kb.files.process import FileRejected
 
@@ -52,6 +54,36 @@ def test_admission_rejects_invalid_config(tmp_path: Path) -> None:
     for bad_poll in (0.0, -0.1, 1.5):
         with pytest.raises(ValueError):
             FileAdmission(root, poll_interval=bad_poll)
+    for initial in (0.0, -0.001, 0.026, float("nan")):
+        with pytest.raises(ValueError):
+            FileAdmission(root, initial_poll_interval=initial)
+
+
+@pytest.mark.parametrize(
+    ("initial", "expected_ms"),
+    [(None, [25, 25, 10]), (0.010, [10, 20, 25, 5])],
+)
+def test_polling_is_capped_by_interval_and_remaining_deadline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    initial: float | None,
+    expected_ms: list[int],
+) -> None:
+    root = tmp_path / "files"
+    root.mkdir(mode=0o700)
+    delays: list[float] = []
+    clock = SimpleNamespace(monotonic=lambda: sum(delays), sleep=delays.append)
+    monkeypatch.setattr(admission_module, "time", clock)
+    gate = FileAdmission(
+        root, max_concurrent=1, wait_timeout=0.060, initial_poll_interval=initial
+    )
+    with gate.acquire():
+        assert not delays
+        with pytest.raises(FileRejected, match="PIPELINE_BUSY"), gate.acquire():
+            pytest.fail("occupied slot was granted")
+    assert [seconds * 1000 for seconds in delays] == pytest.approx(expected_ms)
+    with gate.acquire():
+        assert len(delays) == len(expected_ms)
 
 
 def test_admission_enforces_bound_across_threads_and_releases_on_error(
