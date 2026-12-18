@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import unicodedata
 from typing import Any
 
 from pydantic import JsonValue
@@ -78,3 +79,25 @@ def minimized_input(body: ChatMessageCreate) -> dict[str, JsonValue]:
             text,
         )
     return value
+
+
+# Outbound checks do not change persisted input or replay identity.
+_PRIVATE_INPUT = re.compile(
+    r"@|https?://|www\.|\b(?:bearer|password|пароль|токен|token|api[_ -]?key)\b"
+    r"|\b(?:заказ|заявк)[а-яё]*\s*[:№#0-9]|\b(?:номер|статус)\s+(?:заказ|заявк)"
+    r"|\b(?:меня зовут|мой номер|фамилия|имя|адрес|телефон|контакт|"
+    r"паспорт|фио|инн|почта)\b"
+    r"|\b(?:заказ|заявк)[а-яё]*\s+(?:номер|no\.?|n\b|[а-яёa-z]+-\d)"
+    r"|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
+    r"|[a-z0-9_-]{32,}",
+    re.IGNORECASE,
+)
+
+
+def private_question(question: str) -> bool:
+    """Recognized identifiers and long digit sequences stay in local search."""
+    normalized = unicodedata.normalize("NFKC", question)
+    return (
+        bool(_PRIVATE_INPUT.search(normalized))
+        or sum(char.isdecimal() for char in normalized) >= 7
+    )

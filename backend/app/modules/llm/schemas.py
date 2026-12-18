@@ -2,7 +2,7 @@
 
 import json
 import re
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -53,20 +53,12 @@ class GroundedCatalogItem(StrictLLMModel):
     price_label: Annotated[str, Field(min_length=1, max_length=120)]
 
 
-class ConversationTurn(StrictLLMModel):
-    role: Literal["user", "assistant"]
-    text: Annotated[str, Field(min_length=1, max_length=1500)]
-
-
 class GroundedRequest(StrictLLMModel):
     question: Annotated[str, Field(min_length=1, max_length=1000)]
     fragments: Annotated[list[GroundedFragment], Field(max_length=12)] = Field(
         default_factory=list
     )
     items: Annotated[list[GroundedCatalogItem], Field(max_length=12)] = Field(
-        default_factory=list
-    )
-    history: Annotated[list[ConversationTurn], Field(max_length=8)] = Field(
         default_factory=list
     )
 

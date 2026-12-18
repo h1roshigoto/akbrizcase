@@ -2,7 +2,7 @@
 
 import hashlib
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import cast
 from uuid import UUID
 
@@ -15,9 +15,10 @@ from app.modules.catalog.repository import CatalogRepository
 from app.modules.catalog.service import CatalogNotFound, CatalogService
 from app.modules.chat.access import ChatExpired, ChatNotFound, require_owner
 from app.modules.chat.actions import ActionRejected, ActionValidator
-from app.modules.chat.diagnosis import HANDOFF_TEXT, DiagnosisState
+from app.modules.chat.commercial_reply import POLITE_HANDOFF, public_answer, small_talk
+from app.modules.chat.diagnosis import DiagnosisState
 from app.modules.chat.handoff import support_handoff
-from app.modules.chat.message_request import minimized_input
+from app.modules.chat.message_request import minimized_input, private_question
 from app.modules.chat.message_state import GroundedMeta, grounded_digest
 from app.modules.chat.mode_router import (
     ModeRouter,
@@ -29,7 +30,6 @@ from app.modules.chat.models import ChatMessage
 from app.modules.kb.access import PUBLIC_VIEWER
 from app.modules.kb.read_service import KnowledgeReadService, SourceNotFound
 from app.modules.llm import (
-    ConversationTurn,
     GigaChatClient,
     GroundedCatalogItem,
     GroundedFragment,
@@ -62,7 +62,6 @@ class PreparedGroundedContext:
     items: list[GroundedCatalogItem]
     allowed_section_ids: frozenset[UUID]
     allowed_item_ids: frozenset[UUID]
-    history: list[ConversationTurn] = field(default_factory=list)
 
 
 _UUID_HEX = (
@@ -181,76 +180,41 @@ def _sanitize_answer_text(text: str) -> str:
     return "\n".join(cleaned_lines).strip()
 
 
-def _recent_history(
-    session: Session, session_id: UUID, knowledge: KnowledgeReadService
-) -> tuple[list[ConversationTurn], list[UUID]]:
-    """Load up to 3 verified text pairs and their still-valid section_ids."""
-    rows = list(
-        session.scalars(
-            select(ChatMessage)
-            .where(ChatMessage.session_id == session_id)
-            .order_by(ChatMessage.state_version_after.desc())
-            .limit(8)
-        )
+def _recent_evidence(
+    session: Session, session_id: UUID, mode: ChatMode
+) -> tuple[list[UUID], list[UUID]]:
+    """Keep source IDs locally. assistant_sections rechecks publication and ACL."""
+    rows = session.scalars(
+        select(ChatMessage.response)
+        .where(ChatMessage.session_id == session_id)
+        .order_by(ChatMessage.state_version_after.desc())
+        .limit(3)
     )
-    pairs: list[tuple[ConversationTurn, ConversationTurn, list[UUID]]] = []
-    for msg in reversed(rows):
-        inp = msg.input if isinstance(msg.input, dict) else None
-        resp = msg.response if isinstance(msg.response, dict) else None
-        if not inp or inp.get("type") != "text":
+    ids: list[UUID] = []
+    items: list[UUID] = []
+    for response in rows:
+        reply = response.get("reply") if isinstance(response, dict) else None
+        if not isinstance(reply, dict) or reply.get("mode") != mode:
+            break
+        if reply.get("resolution") != "results":
             continue
-        user_val = inp.get("value")
-        if not isinstance(user_val, str) or not user_val.strip():
-            continue
-        reply = resp.get("reply") if resp else None
-        if not isinstance(reply, dict) or reply.get("resolution") not in {
-            "results",
-            "handoff",
-        }:
-            continue
-        reply_text = reply.get("text")
-        if (
-            not isinstance(reply_text, str)
-            or not reply_text.strip()
-            or reply_text == HANDOFF_TEXT
+        for key, attr, target in (
+            ("sources", "section_id", ids),
+            ("items", "id", items),
         ):
-            continue
-        raw_sources = reply.get("sources")
-        cited_ids: list[UUID] = []
-        valid_sources = True
-        if isinstance(raw_sources, list):
-            for src in raw_sources:
-                raw_sid = src.get("section_id") if isinstance(src, dict) else None
-                if isinstance(raw_sid, str):
-                    try:
-                        cited_ids.append(UUID(raw_sid))
-                    except ValueError:
-                        valid_sources = False
-                        break
-        if not valid_sources:
-            continue
-        if cited_ids:
-            try:
-                for sid in cited_ids:
-                    knowledge.get_grounded_excerpt(sid)
-            except SourceNotFound:
+            entries = reply.get(key)
+            if not isinstance(entries, list) or len(entries) > 10:
                 continue
-        pairs.append(
-            (
-                ConversationTurn(role="user", text=user_val.strip()[:800]),
-                ConversationTurn(role="assistant", text=reply_text.strip()[:800]),
-                cited_ids,
-            )
-        )
-    kept = pairs[-3:]
-    turns: list[ConversationTurn] = []
-    for user_turn, assistant_turn, _ in kept:
-        turns.append(user_turn)
-        turns.append(assistant_turn)
-    history_section_ids = list(
-        dict.fromkeys(sid for _, _, sids in reversed(kept) for sid in sids)
-    )
-    return turns, history_section_ids
+            for entry in entries:
+                raw = entry.get(attr) if isinstance(entry, dict) else None
+                if isinstance(raw, str):
+                    try:
+                        target.append(UUID(raw))
+                    except ValueError:
+                        continue
+        if items or ids:
+            break
+    return list(dict.fromkeys(ids)), list(dict.fromkeys(items))
 
 
 @dataclass(frozen=True)
@@ -304,11 +268,13 @@ def prepare_grounded_context(
         return None
 
     question = body.input.value
-    if minimized_input(body).get("value") != question:
+    if minimized_input(body).get("value") != question or private_question(question):
         return None
     knowledge = KnowledgeReadService(session, PUBLIC_VIEWER)
     catalog = CatalogService(CatalogRepository(session))
-    history, history_section_ids = _recent_history(session, row.id, knowledge)
+    history_section_ids, history_item_ids = _recent_evidence(
+        session, row.id, cast(ChatMode, row.mode)
+    )
     tokens = _query_tokens(question)
 
     matched_ids: list[UUID] = [
@@ -368,7 +334,13 @@ def prepare_grounded_context(
             _append_catalog(catalog.items(CatalogQuery(q=tok, limit=5)).items)
             if len(cat_items) >= 12:
                 break
-    if len(cat_items) < 12:
+    if not cat_items:
+        for iid in history_item_ids:
+            try:
+                _append_catalog([catalog_card(catalog.item(iid, None))])
+            except CatalogNotFound:
+                continue
+    if not cat_items and not history_item_ids:
         _append_catalog(catalog.items(CatalogQuery(limit=12)).items)
 
     if not fragments and not cat_items:
@@ -381,7 +353,6 @@ def prepare_grounded_context(
         items=cat_items,
         allowed_section_ids=frozenset(f.section_id for f in fragments),
         allowed_item_ids=frozenset(i.item_id for i in cat_items),
-        history=history,
     )
 
 
@@ -395,11 +366,21 @@ def run_grounded_llm(
                 question=ctx.question,
                 fragments=ctx.fragments,
                 items=ctx.items,
-                history=ctx.history,
             )
         )
     except LLMError:
         return None
+
+    neutral = small_talk(ctx.question)
+    if neutral is not None:
+        return GroundedCandidate(
+            mode=ctx.mode,
+            model=client.settings.model,
+            answer=neutral,
+            cited_section_ids=[],
+            cited_item_ids=[],
+            needs_handoff=False,
+        )
 
     clean_answer = _sanitize_answer_text(answer.answer)
     if not clean_answer:
@@ -438,22 +419,20 @@ def materialize_grounded_reply(
     """Phase 3 inside write UoW: live ACL/catalog recheck before committing reply."""
     router = ModeRouter(session)
     if candidate.needs_handoff:
-        if candidate.answer:
-            reply = ChatReply(
-                mode=candidate.mode,
-                text=candidate.answer,
-                buttons=mode_buttons(),
-                sources=[],
-                items=[],
-                actions=[support_handoff()],
-                resolution="handoff",
-            )
-            meta = GroundedMeta(
-                model=candidate.model,
-                content_digest=grounded_digest(candidate.mode, reply.text, [], []),
-            )
-            return RouterResult(state, reply, "llm_handoff"), meta
-        return router._handoff(state, "llm_handoff"), None
+        reply = ChatReply(
+            mode=candidate.mode,
+            text=POLITE_HANDOFF,
+            buttons=mode_buttons(),
+            sources=[],
+            items=[],
+            actions=[support_handoff()],
+            resolution="handoff",
+        )
+        meta = GroundedMeta(
+            model=candidate.model,
+            content_digest=grounded_digest(candidate.mode, reply.text, [], []),
+        )
+        return RouterResult(state, reply, "llm_handoff"), meta
 
     knowledge = KnowledgeReadService(session, PUBLIC_VIEWER)
     catalog = CatalogService(CatalogRepository(session))
@@ -461,10 +440,12 @@ def materialize_grounded_reply(
 
     try:
         sources: list[SourceRef] = []
+        excerpts: list[str] = []
         doc_actions: list[ChatAction] = []
         for sid in candidate.cited_section_ids:
             hit = knowledge.get_grounded_excerpt(sid)
             sources.append(hit.source)
+            excerpts.append(hit.excerpt)
             doc_actions.append(
                 actions_validator.validate(
                     OpenDocumentAction(type="open_document", payload=hit.source)
@@ -496,6 +477,11 @@ def materialize_grounded_reply(
     except (SourceNotFound, CatalogNotFound, ActionRejected):
         return router._handoff(state, "source_unavailable"), None
 
+    text = public_answer(
+        candidate.mode, candidate.answer, excerpts=excerpts, has_items=bool(cards)
+    )
+    if text is None:
+        return router._handoff(state, "llm_handoff"), None
     actions = (
         doc_actions + item_actions + [support_handoff()]
         if candidate.mode == "knowledge"
@@ -503,7 +489,7 @@ def materialize_grounded_reply(
     )
     reply = ChatReply(
         mode=candidate.mode,
-        text=candidate.answer,
+        text=text,
         buttons=mode_buttons(),
         sources=sources,
         items=cards,

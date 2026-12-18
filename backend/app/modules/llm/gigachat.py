@@ -33,7 +33,7 @@ SYSTEM_PROMPT = (
     "НИКОГДА не используй обращение на «ты», фамильярные фразы («Привет!», "
     "«Чем займёмся?», «Как дела?»), сленг и смайлики.\n"
     "Сначала оцени смысл именно последнего вопроса пользователя (question). "
-    "Историю диалога учитывай только если question продолжает начатую тему.\n"
+    "Используй только текущий вопрос и приложенные материалы.\n"
     "1) Приветствие, благодарность или нейтральный вводный вопрос («привет», "
     "«здравствуйте», «как дела», «че делаешь», «кто ты», «что ты умеешь», "
     "«спасибо»): ответь вежливо, официально и доброжелательно в 1–2 предложениях "
@@ -280,31 +280,8 @@ class GigaChatClient:
         """Execute bounded grounded completion with budget reserve & safe fallback."""
         started = time.monotonic()
         user_prompt = _format_user_prompt(request)
-        history_messages = [
-            {
-                "role": turn.role,
-                "content": (
-                    json.dumps(
-                        {
-                            "answer": turn.text,
-                            "cited_section_ids": [],
-                            "cited_item_ids": [],
-                            "needs_handoff": False,
-                        },
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    )
-                    if turn.role == "assistant"
-                    else turn.text
-                ),
-            }
-            for turn in request.history
-        ]
-        history_bytes = sum(len(m["content"].encode("utf-8")) for m in history_messages)
-        prompt_bytes = (
-            len(SYSTEM_PROMPT.encode("utf-8"))
-            + history_bytes
-            + len(user_prompt.encode("utf-8"))
+        prompt_bytes = len(SYSTEM_PROMPT.encode("utf-8")) + len(
+            user_prompt.encode("utf-8")
         )
         estimated = self.settings.max_tokens + prompt_bytes + 128
         payload = json.dumps(
@@ -315,7 +292,6 @@ class GigaChatClient:
                 "stream": False,
                 "messages": [
                     {"role": "system", "content": SYSTEM_PROMPT},
-                    *history_messages,
                     {"role": "user", "content": user_prompt},
                 ],
             },

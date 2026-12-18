@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.modules.catalog.repository import CatalogRepository
 from app.modules.catalog.service import CatalogNotFound, CatalogService
 from app.modules.chat.actions import ActionRejected, ActionValidator
+from app.modules.chat.commercial_reply import POLITE_HANDOFF, public_answer
 from app.modules.chat.diagnosis import HANDOFF_TEXT, current_reply
 from app.modules.chat.handoff import support_handoff
 from app.modules.chat.message_state import (
@@ -52,19 +53,6 @@ def begin_projection_read(session: Session) -> None:
     Content lifecycle writers never wait for projection's content row locks.
     """
     session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"))
-
-
-def grounded_text(excerpts: list[str], *, has_items: bool) -> str:
-    """Only live public evidence may supply facts, including on legacy replays."""
-    parts = ["Источники подобраны с помощью GigaChat."]
-    if excerpts:
-        parts.append("Цитаты из опубликованных материалов (не диагноз):")
-        parts.extend(f"[{i}] {text}" for i, text in enumerate(excerpts, 1))
-    if has_items:
-        parts.append(
-            "Цены указаны в актуальных карточках. Применимость уточните у специалиста."
-        )
-    return "\n\n".join(parts)
 
 
 def safe_reply(mode: ChatMode) -> ChatReply:
@@ -244,7 +232,7 @@ class ChatReplyProjector:
                 return safe_reply(mode)
             return ChatReply(
                 mode=mode,
-                text=saved.text,
+                text=POLITE_HANDOFF,
                 buttons=mode_buttons(),
                 sources=[],
                 items=[],
@@ -271,6 +259,14 @@ class ChatReplyProjector:
                 cards.append(catalog_card(self.catalog.item(identifier, model_id)))
             except CatalogNotFound:
                 return safe_reply(mode)
+        answer = public_answer(
+            mode,
+            saved.text,
+            excerpts=[hit.excerpt for hit in hits],
+            has_items=bool(cards),
+        )
+        if answer is None:
+            return safe_reply(mode)
         selected = [SuggestedItem(item_id=c.id, qty=1) for c in cards]
         doc_actions = self._document_actions(sources)
         item_actions = self._item_actions(selected, model_id)
@@ -281,7 +277,7 @@ class ChatReplyProjector:
         )
         return ChatReply(
             mode=mode,
-            text=saved.text,
+            text=answer,
             buttons=mode_buttons(),
             sources=sources,
             items=cards,

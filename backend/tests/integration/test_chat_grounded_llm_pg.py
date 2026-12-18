@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any
+from urllib.request import Request
 from uuid import UUID, uuid4
 
 import pytest
@@ -20,13 +21,22 @@ from app.core.csrf import StaffSecurity
 from app.core.db import Database
 from app.main import app
 from app.modules.catalog.models import CatalogItem
+from app.modules.chat.commercial_reply import CARD_GUIDANCE, POLITE_HANDOFF
 from app.modules.chat.diagnosis import HANDOFF_TEXT
 from app.modules.chat.grounded_chat import prepare_grounded_context
 from app.modules.chat.models import ChatMessage, ChatSession
 from app.modules.kb.access import PUBLIC_VIEWER
 from app.modules.kb.models import DocumentVersion
 from app.modules.kb.read_service import KnowledgeReadService
-from app.modules.llm import GroundedAnswer, GroundedRequest, LLMError, TokenUsage
+from app.modules.llm import (
+    GigaChatClient,
+    GroundedAnswer,
+    GroundedRequest,
+    InMemoryBudgetLedger,
+    LLMError,
+    LLMSettings,
+    TokenUsage,
+)
 from app.schemas.chat import ChatMessageCreate
 from app.schemas.sources import SourceRef
 
@@ -109,10 +119,17 @@ def _failing_llm(
     return _fail
 
 
+def _search_term() -> str:
+    # Opaque token-shaped strings intentionally stay local.
+    return "synthetic" + uuid4().hex[:14].translate(
+        str.maketrans("0123456789", "ghijklmnop")
+    )
+
+
 def _seed_corpus(db: Database) -> tuple[Corpus, SourceRef, str, str]:
-    needle = "syntheticdn09" + uuid4().hex
+    needle = _search_term()
     with db.unit_of_work() as session:
-        c = corpus(session)
+        c = corpus(session, sku=_search_term().upper())
         src = edition(
             session,
             c.actor,
@@ -157,7 +174,7 @@ def test_grounded_knowledge_commerce_diagnose_and_zero_db_pool_held(
     body = resp.json()
     assert body["reply"]["mode"] == "knowledge"
     assert body["reply"]["resolution"] == "results"
-    assert body["reply"]["text"] == f"Ответ LLM по запросу: {needle}"
+    assert body["reply"]["text"] == CARD_GUIDANCE
     assert len(body["reply"]["sources"]) == 1
     assert any(a["type"] == "open_document" for a in body["reply"]["actions"])
     assert checked_out_during_llm == [0]
@@ -190,8 +207,28 @@ def test_grounded_knowledge_commerce_diagnose_and_zero_db_pool_held(
     assert len(llm_calls) == 2
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Sensor user@example.invalid +1 (202) 555-0101",
+        "Sensor user@example.invalid",
+        "Sensor +1 (202) 555-0101",
+        "Sensor заказ №123",
+        "Номер заказа: 123",
+        "Статус заявки № АБ-42",
+        "Меня зовут Тест Тестов, адрес: ул. Примерная, д. 1",
+        "Sensor Bearer synthetic-secret",
+        "Sensor 00000000-0000-0000-0000-000000000000",
+        "Sensor @synthetic",
+        "Sensor https://example.invalid/path",
+        "Sensor " + "d" * 64,
+    ],
+)
 def test_contact_bearing_questions_are_ineligible_for_provider_context(
-    llm_client_browser: TestClient, llm_db: Database, monkeypatch: pytest.MonkeyPatch
+    question: str,
+    llm_client_browser: TestClient,
+    llm_db: Database,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created = create(llm_client_browser, mode="knowledge")
     body = ChatMessageCreate.model_validate_json(
@@ -202,7 +239,7 @@ def test_contact_bearing_questions_are_ineligible_for_provider_context(
                 "expected_version": 0,
                 "input": {
                     "type": "text",
-                    "value": "Sensor user@example.invalid +1 (202) 555-0101",
+                    "value": question,
                 },
             }
         )
@@ -223,7 +260,7 @@ def test_revocation_during_phase2_and_after_commit_fails_closed(
     llm_db: Database,
 ) -> None:
     c, src_inflight, needle_inflight, _ = _seed_corpus(llm_db)
-    needle_committed = "syntheticdn09" + uuid4().hex
+    needle_committed = _search_term()
     with llm_db.unit_of_work() as db_session:
         src_committed = edition(
             db_session,
@@ -277,7 +314,8 @@ def test_revocation_during_phase2_and_after_commit_fails_closed(
         llm_client_browser, sid, tok, needle_committed, 1, request_id=req_id
     )
     assert r2.status_code == 200
-    assert r2.json()["reply"]["text"] == "Сохранённый ответ по документу"
+    assert needle_committed in r2.json()["reply"]["text"]
+    assert "Сохранённый ответ" not in r2.json()["reply"]["text"]
 
     with llm_db.unit_of_work() as db_session:
         db_session.execute(
@@ -359,7 +397,7 @@ def test_follow_up_history_and_revocation_isolation(
 
     def reply_for_turn(req: GroundedRequest) -> tuple[GroundedAnswer, TokenUsage]:
         calls.append(req)
-        if not req.history:
+        if len(calls) == 1:
             return GroundedAnswer(
                 answer="По руководству проверьте питание датчика.",
                 cited_section_ids=[src.section_id],
@@ -377,18 +415,19 @@ def test_follow_up_history_and_revocation_isolation(
     sid, token = owner["session_id"], owner["session_token"]
     first = _post_text(client, sid, token, needle, 0)
     assert first.status_code == 200
-    assert first.json()["reply"]["text"] == "По руководству проверьте питание датчика."
+    assert needle in first.json()["reply"]["text"]
     assert _post_text(client, sid, "0" * 64, "Подробнее", 1).status_code == 404
 
     request_id = uuid4()
     second = _post_text(client, sid, token, "А что проверить дальше?", 1, request_id)
     assert second.status_code == 200
-    assert second.json()["reply"]["text"] == "После проверки питания осмотрите кабель."
+    assert needle in second.json()["reply"]["text"]
+    assert "осмотрите кабель" not in second.json()["reply"]["text"]
     assert len(calls) == 2
-    assert [t.model_dump() for t in calls[1].history] == [
-        {"role": "user", "text": needle},
-        {"role": "assistant", "text": "По руководству проверьте питание датчика."},
-    ]
+    assert calls[1].question == "А что проверить дальше?"
+    assert "history" not in calls[1].model_dump()
+    assert "По руководству проверьте питание" not in calls[1].model_dump_json()
+    assert src.section_id in {f.section_id for f in calls[1].fragments}
 
     with llm_db.unit_of_work() as db_session:
         db_session.execute(
@@ -402,7 +441,7 @@ def test_follow_up_history_and_revocation_isolation(
     third = _post_text(client, sid, token, "И что с датчиком?", 2)
     assert third.status_code == 200
     assert len(calls) == 3
-    assert calls[2].history == []
+    assert "history" not in calls[2].model_dump()
     assert all(f.section_id != src.section_id for f in calls[2].fragments)
 
 
@@ -474,7 +513,7 @@ def test_retirement_before_follow_up_and_replay(
     follow_up = _post_text(client, sid, token, "Подробнее", 1)
     assert follow_up.status_code == 200
     assert len(calls) == int(grounded) + 1
-    assert calls[-1].history == []
+    assert "history" not in calls[-1].model_dump()
     assert all(f.section_id != src.section_id for f in calls[-1].fragments)
     assert needle not in follow_up.text
 
@@ -532,7 +571,7 @@ def test_grounded_commerce_refreshes_prices_during_generation_and_replay(
         assert any(item.item_id == corpus_row.item for item in req.items)
         change_price(210)
         return GroundedAnswer(
-            answer="Подобрал подходящую позицию из каталога.",
+            answer="Цена 100 ₽. Есть в наличии, подходит для всех моделей.",
             cited_item_ids=[corpus_row.item],
         ), TokenUsage(total_tokens=10)
 
@@ -546,13 +585,19 @@ def test_grounded_commerce_refreshes_prices_during_generation_and_replay(
         result = _post_text(llm_client_browser, sid, token, sku, 0, request_id)
         assert result.status_code == 200
         reply = result.json()["reply"]
-        assert reply["text"] == "Подобрал подходящую позицию из каталога."
+        assert reply["text"] == CARD_GUIDANCE
         assert reply["items"][0]["price"] == expected
         assert reply["items"][0]["applicability"] is None
+    history = llm_client_browser.get(
+        f"/api/v1/chat/sessions/{sid}", headers=_headers(token)
+    )
+    saved = history.json()["messages"][0]["reply"]
+    assert saved["text"] == CARD_GUIDANCE
+    assert saved["items"][0]["price"] == "320.00"
     assert calls == 1
 
 
-def test_conversational_greeting_and_polite_handoff_preserve_human_text(
+def test_conversational_greeting_and_polite_handoff_use_local_text(
     llm_client_browser: TestClient, llm_db: Database
 ) -> None:
     _seed_corpus(llm_db)
@@ -571,7 +616,7 @@ def test_conversational_greeting_and_polite_handoff_preserve_human_text(
                 needs_handoff=True,
             ), TokenUsage(total_tokens=15)
         return GroundedAnswer(
-            answer="Здравствуйте! Помогу с диагностикой МТД-КА и подбором запчастей.",
+            answer="Осталось три штуки.",
             cited_section_ids=[],
             cited_item_ids=[],
             needs_handoff=False,
@@ -596,15 +641,56 @@ def test_conversational_greeting_and_polite_handoff_preserve_human_text(
     assert offtopic.status_code == 200
     reply = offtopic.json()["reply"]
     assert reply["resolution"] == "handoff"
-    assert reply["text"] == (
-        "В опубликованных руководствах МТД-КА нет ответа на этот вопрос, "
-        "могу подключить специалиста."
-    )
+    assert reply["text"] == POLITE_HANDOFF
     assert any(a["type"] == "contact_specialist" for a in reply["actions"])
-    assert len(seen) == 2 and len(seen[1].history) == 2
+    assert len(seen) == 2 and "history" not in seen[1].model_dump()
 
     replay = _post_text(
         llm_client_browser, sid, token, "Какая завтра погода?", 1, handoff_req
     )
     assert replay.status_code == 200
     assert replay.json()["reply"]["text"] == reply["text"]
+
+
+def test_http_follow_up_excludes_history_and_private_input_stays_local(
+    llm_client_browser: TestClient, llm_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, src, needle, _ = _seed_corpus(llm_db)
+    packets: list[bytes] = []
+    settings = LLMSettings(auth_key="synthetic")
+    provider = GigaChatClient(
+        settings,
+        ledger=InMemoryBudgetLedger(
+            daily_token_budget=settings.daily_token_budget,
+            max_requests_per_minute=settings.max_requests_per_minute,
+        ),
+    )
+
+    def intercept(req: Request, timeout: float) -> dict[str, object]:
+        assert isinstance(req.data, bytes)
+        packets.append(req.data)
+        answer = GroundedAnswer(
+            answer="untrusted-answer-canary", cited_section_ids=[src.section_id]
+        )
+        return {"choices": [{"message": {"content": answer.model_dump_json()}}]}
+
+    monkeypatch.setattr(provider, "_get_token", lambda: "synthetic")
+    monkeypatch.setattr(provider, "_read_json_response", intercept)
+    app.state.llm_client = provider
+    client = llm_client_browser
+    owner = create(client, mode="knowledge")
+    sid, token = owner["session_id"], owner["session_token"]
+    first = _post_text(client, sid, token, needle + " previous-question-canary", 0)
+    assert first.status_code == 200
+    second = _post_text(client, sid, token, "Подробнее", 1)
+    assert second.status_code == 200 and needle in second.json()["reply"]["text"]
+    assert len(packets) == 2
+    messages = json.loads(packets[1])["messages"]
+    assert [m["role"] for m in messages] == ["system", "user"]
+    payload = json.loads(messages[1]["content"])
+    assert payload["question"] == "Подробнее"
+    assert str(src.section_id) in {f["section_id"] for f in payload["fragments"]}
+    for marker in ("previous-question-canary", "untrusted-answer-canary", sid, token):
+        assert marker.encode() not in packets[1]
+    local = _post_text(client, sid, token, "Номер заказа: 123", 2)
+    assert local.status_code == 200 and len(packets) == 2

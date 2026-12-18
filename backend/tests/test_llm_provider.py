@@ -15,9 +15,9 @@ from urllib.request import Request
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 
 from app.modules.llm import (
-    ConversationTurn,
     GigaChatClient,
     GroundedCatalogItem,
     GroundedFragment,
@@ -252,10 +252,6 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
                     price_label="4500.00 RUB",
                 )
             ],
-            history=[
-                ConversationTurn(role="user", text="Привет!"),
-                ConversationTurn(role="assistant", text="Здравствуйте!"),
-            ],
         )
         answer, usage = client.generate_grounded(req)
         assert answer.answer == "Датчик стоит 4500 ₽."
@@ -264,20 +260,8 @@ def test_client_oauth_cache_list_models_and_grounded_completion() -> None:
         assert usage.total_tokens == 75
         assert not usage.incomplete
         sent_messages = state["chat_payloads"][0]["messages"]
-        assert [m["role"] for m in sent_messages] == [
-            "system",
-            "user",
-            "assistant",
-            "user",
-        ]
-        assert sent_messages[1]["content"] == "Привет!"
-        assert json.loads(sent_messages[2]["content"]) == {
-            "answer": "Здравствуйте!",
-            "cited_section_ids": [],
-            "cited_item_ids": [],
-            "needs_handoff": False,
-        }
-        user_payload = json.loads(sent_messages[3]["content"])
+        assert [m["role"] for m in sent_messages] == ["system", "user"]
+        user_payload = json.loads(sent_messages[1]["content"])
         assert list(user_payload.keys()) == [
             "fragments",
             "catalog_items",
@@ -490,3 +474,13 @@ def test_retry_requires_an_additional_budget_reservation(
     assert calls == 1
     (attempt,) = ledger._attempts.values()
     assert attempt.charged_tokens > 0 and not attempt.settled
+
+
+def test_grounded_request_rejects_history() -> None:
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        GroundedRequest.model_validate(
+            {
+                "question": "Подробнее",
+                "history": [{"role": "user", "text": "synthetic previous turn"}],
+            }
+        )

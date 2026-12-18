@@ -9,6 +9,11 @@ import pytest
 from fastapi import Request
 
 from app.core.db import Database
+from app.modules.chat.commercial_reply import (
+    CARD_GUIDANCE,
+    POLITE_HANDOFF,
+    public_answer,
+)
 from app.modules.chat.diagnosis import HANDOFF_TEXT, DiagnosisState
 from app.modules.chat.grounded_chat import (
     PreparedGroundedContext,
@@ -219,7 +224,7 @@ def test_projector_rejects_tampered_grounded_envelope() -> None:
     assert projected.text == HANDOFF_TEXT
 
 
-def test_projector_preserves_grounded_handoff_and_blocks_sources_on_handoff() -> None:
+def test_projector_rebuilds_grounded_handoff_and_blocks_sources_on_handoff() -> None:
     sec_id = uuid4()
     doc_id = uuid4()
     ver_id = uuid4()
@@ -262,7 +267,8 @@ def test_projector_preserves_grounded_handoff_and_blocks_sources_on_handoff() ->
     projector = ChatReplyProjector(MagicMock())
     projected = projector.project(valid_handoff)
     assert projected.resolution == "handoff"
-    assert projected.text == polite
+    assert projected.text == POLITE_HANDOFF
+    assert projected.text != polite
     assert projected.actions and projected.actions[0].type == "contact_specialist"
 
     poisoned_handoff = ResponseEnvelope(
@@ -344,3 +350,34 @@ def test_sanitize_answer_text_and_query_tokens() -> None:
     tokens = _query_tokens("не работают лампочки на мтдка01")
     assert "мтд-ка-01" in tokens
     assert "индикатор" in tokens
+
+
+def test_commercial_claims_cannot_override_cards_or_survive_without_them() -> None:
+    for claim in (
+        "Стоимость 100 руб.",
+        "Есть в наличии.",
+        "Подходит для всех моделей.",
+        "Артикул SKU-123.",
+        "Совместимо с МТД-КА.",
+        "Предлагаю за 123₽.",
+        "Отправим завтра за 5000",
+        "Этот модуль работает со всеми моделями",
+        "Осталось три штуки",
+    ):
+        assert public_answer("knowledge", claim, excerpts=[], has_items=False) is None
+        assert (
+            public_answer("knowledge", claim, excerpts=[], has_items=True)
+            == CARD_GUIDANCE
+        )
+        assert (
+            public_answer("commerce", claim, excerpts=[], has_items=True)
+            == CARD_GUIDANCE
+        )
+    assert (
+        public_answer("commerce", "Любая позиция", excerpts=[], has_items=False) is None
+    )
+    excerpt = "Стоит проверить кабель. Центральная зона."
+    text = public_answer(
+        "knowledge", "Отправим завтра за 5000", excerpts=[excerpt], has_items=False
+    )
+    assert text and excerpt in text and "5000" not in text
