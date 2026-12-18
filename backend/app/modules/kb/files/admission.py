@@ -22,6 +22,7 @@ class FileAdmission:
         max_concurrent: int = 2,
         wait_timeout: float = 20.0,
         poll_interval: float = 0.025,
+        initial_poll_interval: float | None = None,
         lock_area: str = "locks",
     ) -> None:
         if not 1 <= max_concurrent <= 4:
@@ -30,12 +31,17 @@ class FileAdmission:
             raise ValueError("wait_timeout must be between 0 and 30 seconds")
         if not 0 < poll_interval <= 1.0:
             raise ValueError("poll_interval must be between 0 and 1 second")
+        if initial_poll_interval is None:
+            initial_poll_interval = poll_interval
+        if not 0 < initial_poll_interval <= poll_interval:
+            raise ValueError("initial_poll_interval must be in (0, poll_interval]")
         if lock_area not in {"locks", "heavy_locks"}:
             raise ValueError("lock_area must be 'locks' or 'heavy_locks'")
         self.root = root
         self.max_concurrent = max_concurrent
         self.wait_timeout = wait_timeout
         self.poll_interval = poll_interval
+        self.initial_poll_interval = initial_poll_interval
         self.lock_area = lock_area
 
     def _open_slot(self, locks_fd: int, slot: int) -> int:
@@ -85,6 +91,7 @@ class FileAdmission:
 
         acquired_fd: int | None = None
         deadline = time.monotonic() + self.wait_timeout
+        delay = self.initial_poll_interval
         try:
             while acquired_fd is None:
                 for fd in slot_fds:
@@ -101,7 +108,8 @@ class FileAdmission:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise FileRejected("PIPELINE_BUSY")
-                time.sleep(min(self.poll_interval, remaining))
+                time.sleep(min(delay, remaining))
+                delay = min(delay + self.initial_poll_interval, self.poll_interval)
         finally:
             for fd in slot_fds:
                 if fd != acquired_fd:

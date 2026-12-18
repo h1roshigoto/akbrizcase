@@ -7,7 +7,9 @@ import os
 import secrets
 import struct
 import zlib
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import PIL
 import pytest
@@ -22,6 +24,7 @@ from app.modules.catalog.images.rescan import (
     check_rescan_freshness,
     rescan_verified_images,
 )
+from app.modules.kb.files import admission as admission_module
 from app.modules.kb.files.admission import FileAdmission
 from app.modules.kb.files.process import FileRejected
 from app.modules.kb.files.sandbox import run_parser, sealed_snapshot
@@ -104,6 +107,31 @@ def test_double_scan_metadata_and_full_decode(
         run_parser(descriptor, "image-check", limits=IMAGE_LIMITS)
     with pytest.raises(OSError):
         os.fstat(descriptor)
+
+
+def test_only_verified_reads_retry_early(
+    images: ImagePipeline, monkeypatch: MonkeyPatch
+) -> None:
+    accepted = images.accept(io.BytesIO(picture()), filename="a.png", mime="image/png")
+    delays: list[float] = []
+    with ExitStack() as occupied:
+
+        def release_slot(delay: float) -> None:
+            delays.append(delay)
+            occupied.close()
+
+        clock = SimpleNamespace(monotonic=lambda: sum(delays), sleep=release_slot)
+        monkeypatch.setattr(admission_module, "time", clock)
+        with images.admission.acquire():
+            occupied.enter_context(images.admission.acquire())
+            with images.prepare(accepted.image_key) as (metadata, descriptor):
+                assert metadata == accepted
+                assert os.fstat(descriptor).st_size == accepted.size_bytes
+        assert delays == [0.002]
+        with images.heavy_admission.acquire():
+            occupied.enter_context(images.heavy_admission.acquire())
+            with images.heavy_admission.acquire():
+                assert delays == [0.002, 0.025]
 
 
 def test_busy_prepare_does_not_load_image(
