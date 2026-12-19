@@ -44,11 +44,13 @@ router = APIRouter(
 )
 
 
+# Use Core columns for this scalar lookup to avoid ORM result processing.
 # Share the statement only. Each check binds its own pair in a fresh UoW.
-_CURRENT_IMAGE = select(ItemRecord.id).where(
-    ItemRecord.id == bindparam("check_id"),
-    ItemRecord.status == "published",
-    ItemRecord.image_key == bindparam("check_key"),
+_ITEM_TABLE = ItemRecord.__table__
+_CURRENT_IMAGE = select(_ITEM_TABLE.c.id).where(
+    _ITEM_TABLE.c.id == bindparam("check_id"),
+    _ITEM_TABLE.c.status == "published",
+    _ITEM_TABLE.c.image_key == bindparam("check_key"),
 )
 
 

@@ -15,8 +15,9 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
-from sqlalchemy import event, select, text, update
+from sqlalchemy import Select, event, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import ORMExecuteState, Session
 from sqlalchemy.pool import QueuePool
 from test_kb_import import SyntheticClamAV
 from test_kb_lifecycle import live_http
@@ -548,6 +549,37 @@ def test_manager_and_inactive_identity_cannot_start_image_operation(
         replace(staff_database, identity, images, row)
     assert denied.value.status == 403
     assert not (images.root / "images").exists()
+
+
+def test_image_binding_uses_fresh_core_reads(
+    read_client: TestClient, staff_database: Database, images: ImagePipeline
+) -> None:
+    identity = actor(read_client, staff_database)
+    row = replace(staff_database, identity, images, item(staff_database))
+    reads: list[tuple[Session, bool]] = []
+
+    def observe(state: ORMExecuteState) -> None:
+        query = state.statement
+        if (
+            isinstance(query, Select)
+            and CatalogItem.__table__ in query.get_final_froms()
+        ):
+            reads.append((state.session, state.is_orm_statement))
+
+    event.listen(staff_database.sessions, "do_orm_execute", observe)
+    try:
+        with serving(images):
+            headers = {"If-None-Match": "*"}
+            assert read_client.get(url(row), headers=headers).status_code == 304
+            assert [orm for _, orm in reads] == [False, False]
+            assert reads[0][0] is not reads[1][0]
+
+            reads.clear()
+            missing = url(row).replace(str(row.id), str(uuid4()))
+            assert read_client.get(missing, headers=headers).status_code == 404
+            assert [orm for _, orm in reads] == [False]
+    finally:
+        event.remove(staff_database.sessions, "do_orm_execute", observe)
 
 
 def test_catalog_image_releases_db_connection_during_prepare(
