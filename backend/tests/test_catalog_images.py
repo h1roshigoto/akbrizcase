@@ -69,6 +69,34 @@ def images(tmp_path: Path) -> ImagePipeline:
     return ImagePipeline(root, _scanner=SyntheticClamAV(database))
 
 
+@pytest.mark.parametrize("final_size", [3, 4, 5])
+def test_read_bounds_buffer_and_detects_size_change_after_stat(
+    tmp_path: Path, monkeypatch: MonkeyPatch, final_size: int
+) -> None:
+    key = "a" * 64 + ".png"
+    path = tmp_path / key
+    with path.open("wb", buffering=0) as writer:
+        writer.write(b"data")
+        path.chmod(0o400)
+
+        class Reader(io.BufferedReader):
+            def read(self, size: int | None = -1, /) -> bytes:
+                assert size == 5  # Original four bytes plus the growth probe.
+                writer.truncate(final_size)
+                return super().read(size)
+
+        monkeypatch.setattr(os, "fdopen", lambda fd, mode: Reader(io.FileIO(fd, mode)))
+        directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if final_size == 4:
+                assert image_module.read(directory, key) == b"data"
+            else:
+                with pytest.raises(FileRejected, match="FILE_CHANGED"):
+                    image_module.read(directory, key)
+        finally:
+            os.close(directory)
+
+
 @pytest.mark.parametrize("fmt,mime", [("JPEG", "image/jpeg"), ("PNG", "image/png")])
 def test_double_scan_metadata_and_full_decode(
     images: ImagePipeline, fmt: str, mime: str, monkeypatch: MonkeyPatch
