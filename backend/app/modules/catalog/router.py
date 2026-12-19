@@ -1,4 +1,4 @@
-"""Public catalog HTTP adapters; one shared UoW per request."""
+"""Public catalog HTTP adapters with separate publication checks for images."""
 
 import hashlib
 import os
@@ -7,7 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import ConfigDict
-from sqlalchemy import select
+from sqlalchemy import bindparam, select
 from sqlalchemy.orm import Session
 
 from app.core.api_errors import error_response
@@ -41,6 +41,14 @@ router = APIRouter(
     prefix="/api/v1",
     tags=["catalog"],
     responses={422: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+)
+
+
+# Share the statement only. Each check binds its own pair in a fresh UoW.
+_CURRENT_IMAGE = select(ItemRecord.id).where(
+    ItemRecord.id == bindparam("check_id"),
+    ItemRecord.status == "published",
+    ItemRecord.image_key == bindparam("check_key"),
 )
 
 
@@ -188,11 +196,8 @@ def catalog_image(
         with database.unit_of_work() as session:
             return (
                 session.scalar(
-                    select(ItemRecord.id).where(
-                        ItemRecord.id == id,
-                        ItemRecord.status == "published",
-                        ItemRecord.image_key == image_key,
-                    )
+                    _CURRENT_IMAGE,
+                    {"check_id": id, "check_key": image_key},
                 )
                 is not None
             )

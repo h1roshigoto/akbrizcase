@@ -339,11 +339,13 @@ def test_failures_preserve_current_image_and_audit(
 
 
 @pytest.mark.parametrize("action", ["remove", "replace", "archive"])
+@pytest.mark.parametrize("conditional", [False, True])
 def test_get_rechecks_after_concurrent_commit(
     read_client: TestClient,
     staff_database: Database,
     images: ImagePipeline,
     action: str,
+    conditional: bool,
     monkeypatch: MonkeyPatch,
 ) -> None:
     identity = actor(read_client, staff_database)
@@ -359,8 +361,14 @@ def test_get_rechecks_after_concurrent_commit(
             yield result
 
     with serving(images), ThreadPoolExecutor(max_workers=1) as pool:
+        headers = {}
+        if conditional:
+            first = read_client.get(url(row))
+            assert first.status_code == 200
+            headers["If-None-Match"] = first.headers["etag"]
+            assert read_client.get(url(row), headers=headers).status_code == 304
         monkeypatch.setattr(images, "prepare", paused)
-        reading = pool.submit(read_client.get, url(row))
+        reading = pool.submit(read_client.get, url(row), headers=headers)
         assert ready.wait(10)
         monkeypatch.setattr(images, "prepare", original)
         try:
@@ -663,7 +671,16 @@ def test_ten_concurrent_image_reads_and_subsequent_mutation_404(
         statuses = list(
             pool.map(lambda target: read_client.get(target).status_code, urls)
         )
-    assert statuses == [200] * 10
+        assert statuses == [200] * 10
+
+        # Every ID and key exists, but only the original pairs may return 304.
+        def revalidate(index: int) -> int:
+            row = updated_rows[index]
+            source = updated_rows[index if index % 2 == 0 else index - 1]
+            target = f"/api/v1/catalog/items/{row.id}/image/{source.image_key}"
+            return read_client.get(target, headers={"If-None-Match": "*"}).status_code
+
+        assert list(pool.map(revalidate, range(10))) == [304, 404] * 5
 
     with staff_database.unit_of_work() as session:
         CatalogImageService(session, identity, images).remove(
