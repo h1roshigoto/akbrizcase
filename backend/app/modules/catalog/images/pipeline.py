@@ -71,7 +71,9 @@ def read(directory: int, key: str, maximum: int = MAX_BYTES) -> bytes:
             or not 0 < metadata.st_size <= maximum
         ):
             raise FileRejected("STORAGE_FILE")
-        data = file.read(maximum + 1)
+        # Size the buffer to the checked file. One extra byte detects growth
+        # after fstat without reserving the full image limit on every read.
+        data = file.read(metadata.st_size + 1)
         if len(data) != metadata.st_size:
             raise FileRejected("FILE_CHANGED")
         return data
